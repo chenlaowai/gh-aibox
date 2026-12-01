@@ -1556,3 +1556,41 @@ commit: -
   ② `render_jpeg` 的 sx/sy 用传入帧尺寸而非成员 frame_w_/frame_h_，避免二次缩放；
   ③ 推理输入改每任务双缓冲池，`InferJob::release` 归还缓冲。
 - 代价：上半身裁剪会丢掉下半身信息（对裤长/鞋类算法不适用，按算法区分）。
+
+### ADR-102 预览“转圈”根因：decoder 重开失败悬空指针 + VPU 驱动锁导致进程退出卡死
+
+- 日期：2026-12-01（迭代 84）
+- 背景：206.25 的 9000 端口一直 LISTEN 但 HTTP/WS 不应答，前端一直“网络正在连接”。
+  现场：`[aidetect] <defunct>` 僵尸（一个线程 D 状态 `msleep`），`ss` 显示 9000 socket
+  无属主，`dmesg` 每 60s `can't get lock, core:1`；日志末尾 `sail::Decoder::read` 段错误，
+  之前连续 `bmvpu_dec_create failed` / `file loop reopen: Failed to open codec`。
+- 根因：MP4 循环重开失败分支 `decoder_holder.reset()` 释放对象后没有清 `decoder_`，
+  下一轮 `decoder_->read()` use-after-free；崩溃线程此时持有 VPU/JPU 驱动锁，进程
+  `_exit` 卡在 D 状态，fds（含 9000 监听 socket）不释放；容器 PID1 没退出，
+  `restart=unless-stopped` 不触发，`docker restart`/普通 `reboot` 也被 D 线程卡住。
+- 决定：① `open_decoder()` 统一打开/重开，失败置空 + 指数退避；读循环入口判空，
+  绝不对无效 decoder 调 `read()`；② 删除“只要告警过就 `release()` 泄漏 decoder”的
+  逻辑，仅 `decoder.dump()` 异步占用时保留；③ 宿主 systemd 看门狗：health 连续 3 次
+  失败 → `docker restart`，仍失败 → sync 后 `sysrq-b` 强制重启（D 状态只能这样清）。
+- 代价：看门狗极端情况下会整机重启（约 5 分钟不可用）；正常路径只读 health，无副作用。
+- 取代：ADR-100 的“看门狗先 stop_all 再 `_exit`”——stop_all 在 D 状态时同样会卡。
+
+### ADR-103 删除人数监控（head_count），算法口径以 test/aibox-model-web 为准
+
+- 日期：2026-12-01（迭代 84）
+- 背景：gh-aibox-dev 与 207.46 生产盒子的算法权重/逻辑/参数长期无法完全对齐；
+  用户已在 `test/aibox-model-web` 把权重/逻辑/参数对齐到生产精度，并要求删除人头
+  算法、其余算法与该项目完全对齐（含输入输出格式与可视化框）。
+- 决定：① 删除 `head`/`head_count`：ModelSpec、插件提取名单、`/algorithm/list`、
+  `need_person`+`add_base("head")`、labels.json 的“人数监控”底板、gen_label_plates 文案；
+  ② 模型层：vest/helmet/helmet_v3 alpha=1/255；people_gather 复用 people 的 1/255 +
+  obj_only；boat 标签“未穿戴救生衣”、旧 helmet 标签“未佩戴安全帽”；
+  ③ 逻辑层以 `detector.py` 为准：people 单阈值 + deep<2500（1920+ 双跑合并）、
+  V3 双裁剪（114% / 头肩 1.36W×0.85H）+ 模型头框 + 每头归属 + 未戴优先、
+  vest 顶部 50% 无绝对最小裁剪、boat YOLOv8 三尺度 + 宽度分支、behavior 上半身
+  110%W×60%H、gather 用人员聚集标签；
+  ④ 跟踪/确认：IoU 0.12 + 中心距兜底、≥2 次命中、confirmed 2s TTL；
+  ⑤ 画框：V3 红头框/蓝人形框，属性算法红人形框，base 框按绘制框 IoU>0.4 抑制。
+- 代价：V3 每人两次裁剪，2560/4K 单轮时间增加；boat 2560 的 R/B 交换变体未实现
+  （KI-039）；`people_conf` 仍取任务下发值（0.8），与参考代码默认 0.75 不同。
+- 取代：ADR-099/100/101 中与上述冲突的裁剪比例、阈值下限和 V3 几何头框决定。

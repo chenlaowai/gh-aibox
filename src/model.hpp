@@ -51,7 +51,9 @@ struct ModelConfig;
 // models/plugins/<name>.bmodel so the rest of the app can use it as a normal
 // ModelSpec. This is the "drop a plugin .so and it becomes an algorithm" path.
 inline void ensure_plugin_models(const std::string& root) {
-    static const char* names[] = {"head", "people", "people_big", "behavior",
+    // "head" is intentionally absent: the person-counting algorithm was removed
+    // (2026-12-01) and the bmodel must not be extracted any more.
+    static const char* names[] = {"people", "people_big", "behavior",
                                   "helmet", "crowd", "suit"};
     for (const char* n : names) {
         std::string so = root + "/plugins/libalg_plugin_" + n + ".so";
@@ -135,18 +137,9 @@ inline std::vector<ModelSpec> make_model_specs(const std::string& root) {
                  1.0f,
                  1.0f});
     // Production plugin models (embedded bmodel extracted from libalg_plugin_*.so).
-    v.push_back({"head",
-                 root + "/plugins/head.bmodel",
-                 ModelType::YoloV5,
-                 {"Head"},
-                 0,
-                 "人数监控",
-                 1,
-                 1.0f / 255.0f,
-                 0.0f,
-                 832,
-                 480,
-                 false});
+    // NOTE: the person-counting "head" algorithm (head.bmodel / head_count) was
+    // removed on 2026-12-01 to match test/aibox-model-web, which no longer ships
+    // 人数监控.  Do not re-add it: the model is no longer part of the parity set.
     v.push_back({"people",
                  root + "/plugins/people.bmodel",
                  ModelType::YoloV5,
@@ -190,11 +183,14 @@ inline std::vector<ModelSpec> make_model_specs(const std::string& root) {
                  true});    v.push_back({"helmet",
                  root + "/plugins/helmet.bmodel",
                  ModelType::AttrClassifier,
-                 {"未戴安全帽"},
+                 {"未佩戴安全帽"},
                  0,
-                 "未戴安全帽",
+                 "未佩戴安全帽",
                  1,
-                 1.0f,
+                 // alpha=1/255: the 4-head classifier must be normalised like
+                 // the Python reference (helmet_old).  alpha=1.0 saturated
+                 // every head to one class (all-workers-no-helmet).
+                 1.0f / 255.0f,
                  0.0f,
                  224,
                  224,
@@ -209,14 +205,16 @@ inline std::vector<ModelSpec> make_model_specs(const std::string& root) {
                  0,
                  "未穿反光衣",
                  1,
-                 1.0f,
+                 // alpha=1/255 + top-50% crop: no-vest p0 0.88~0.92,
+                 // vest p0 0.09~0.15 (test/aibox-model-web calibration).
+                 1.0f / 255.0f,
                  0.0f,
                  224,
                  224,
                  false,
                  0,
                  0,
-                 0.9f});    v.push_back({"smoking_call",
+                 0.7f});    v.push_back({"smoking_call",
                  root + "/plugins/behavior.bmodel",
                  ModelType::YoloV5Crop,
                  {"吸烟", "打电话", "玩手机", "正常", "其他"},
@@ -238,23 +236,16 @@ inline std::vector<ModelSpec> make_model_specs(const std::string& root) {
                  0,
                  "人员聚集",
                  3,
-                 1.0f,
+                 // Must match the "people" spec: same bmodel, same 0..255
+                 // normalisation.  alpha=1.0 here halved every score and made
+                 // the gather count drift below the real person count.
+                 1.0f / 255.0f,
                  0.0f,
                  640,
                  384,
-                 true});
-    v.push_back({"head_count",
-                 root + "/plugins/head.bmodel",
-                 ModelType::YoloV5,
-                 {"Head"},
-                 0,
-                 "人数监控",
-                 1,
-                 1.0f,
-                 0.0f,
-                 832,
-                 480,
-                 false});    // Legacy algorithms exposed as *_our in the UI. They reuse the old Damo
+                 true,
+                 0, 0, 0.0f, -1, true});
+    // Legacy algorithms exposed as *_our in the UI. They reuse the old Damo
     // models and are selectable through the same plugin/config mechanism.
     auto alias = [&](const char* name, const char* base) {
         for (auto& s : v) {
@@ -276,8 +267,11 @@ inline std::vector<ModelSpec> make_model_specs(const std::string& root) {
                  ModelType::BoatLifeJacket,
                  {"救生衣1", "人员1", "救生衣2", "未穿救生衣", "救生衣3", "人员2"},
                  3,
-                 "未穿救生衣",
+                 "未穿戴救生衣",
                  1,
+                 // The Python reference picks alpha per source width:
+                 // 2500..2999 -> 1/255 (2560 streams), otherwise 1.0.
+                 // Task::run_boat overrides alpha for the 2500..2999 branch.
                  1.0f,
                  0.0f,
                  256,
@@ -302,7 +296,10 @@ inline std::vector<ModelSpec> make_model_specs(const std::string& root) {
                  0,
                  "未戴安全帽",
                  1,
-                 1.0f,
+                 // alpha=1/255: the V3 plugin normalises 0..255.  With 1.0 the
+                 // class logits saturated (every crop -> class1≈1.0), which was
+                 // one root cause of the wrong V3 results.
+                 1.0f / 255.0f,
                  0.0f,
                  256,
                  256,

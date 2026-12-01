@@ -109,4 +109,12 @@ set_target_properties(gen_label_plates PROPERTIES
     BUILD_RPATH "${OPENCV_HOME}/lib"
     INSTALL_RPATH "${OPENCV_HOME}/lib")
 
-
+add_executable(people_path_probe tools/people_path_probe.cpp)
+target_compile_definitions(people_path_probe PRIVATE USE_BMCV=1 USE_OPENCV=1)
+target_link_libraries(people_path_probe PRIVATE
+    sail bmcv bmrt bmlib yuv bmjpuapi bmjpulite
+    opencv_core opencv_imgproc opencv_imgcodecs opencv_videoio opencv_highgui
+    Boost::system OpenSSL::SSL OpenSSL::Crypto Threads::Threads dl)
+set_target_properties(people_path_probe PROPERTIES
+    BUILD_RPATH "${SAIL_HOME}/lib;${LIBSOPHON_HOME}/lib;${OPENCV_HOME}/lib"
+    INSTALL_RPATH "${SAIL_HOME}/lib;${LIBSOPHON_HOME}/lib;${OPENCV_HOME}/lib")

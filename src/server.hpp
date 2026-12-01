@@ -468,11 +468,9 @@ inline Json algorithm_catalog() {
                     {"default", def}, {"desc", desc}};
     };
     Json algs = Json::array();
-    algs.push_back({{"code", "head_count"}, {"name", "人数监控（人头）"},
-                    {"model", "head"}, {"target", "Head"},
-                    {"params", Json::array({p("conf_thresh", "置信度", "float", 0.3, "人头检测置信度"),
-                                            p("nms_thresh", "NMS", "float", 0.7, "NMS 阈值"),
-                                            p("exceed_num", "触发人数", "int", 1, "人数达到该值触发")})}});
+    // 人数监控（人头）has been removed (2026-12-01, parity with
+    // test/aibox-model-web): the head bmodel, its postprocess and this catalog
+    // entry are all gone.  Do not re-add.
     algs.push_back({{"code", "people_gather"}, {"name", "人员聚集"},
                     {"model", "people"}, {"target", "People"},
                     {"params", Json::array({p("conf_thresh", "置信度", "float", 0.3, "人形检测置信度"),
@@ -489,7 +487,7 @@ inline Json algorithm_catalog() {
                     {"params", Json::array({p("conf_thresh", "置信度", "float", 0.3, "人形基座置信度"),
                                             p("nms_thresh", "NMS", "float", 0.7, "NMS 阈值"),
                                             p("exceed_num", "触发人数", "int", 1, "未穿反光衣人数"),
-                                            p("attr_thresh", "告警阈值", "float", 0.9, "生产默认 0.9")})}});
+                                            p("attr_thresh", "告警阈值", "float", 0.7, "未穿阈值（对齐 aibox-model-web 默认 0.7；alpha=1/255 下未穿 0.88~0.92、穿 0.09~0.15）")})}});
     algs.push_back({{"code", "smoking_call"}, {"name", "抽烟打电话检测"},
                     {"model", "behavior"}, {"target", "抽烟/打电话"},
                     {"params", Json::array({p("conf_thresh", "置信度", "float", 0.4, "生产默认 0.4"),

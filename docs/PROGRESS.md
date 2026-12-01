@@ -1,11 +1,69 @@
 <!-- pm:meta
-iteration: 83
-updated: 2026-11-21
+iteration: 84
+updated: 2026-12-01
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 84 — 2026-12-01 — 预览“一直转圈”根因修复 + 删除人数监控 + 与 test/aibox-model-web 算法对齐（v1.4.6）
+
+- **预览转圈根因（现场实证）**：06:25 之后 9000 端口 TCP 能连、HTTP/WS 永远不应答。
+  - `ss -lntp 'sport = :9000'`：LISTEN 有 socket（ino 91729915，Recv-Q 47）但**无属主进程**；
+  - `ps`：`[aidetect] <defunct>`（Zl，2 线程），其中一个线程 **D 状态 wchan=msleep**；
+  - `dmesg`：崩溃后每 60s 一条 `can't get lock, core:1`；JPU `open_status=1` 残留；
+  - `docker logs` 末尾：`sail::Decoder::read` 段错误（`Task::run_single+0xa50`），此前
+    `bmvpu_dec_create failed` / `file loop reopen: Failed to open codec`。
+  - 链路：MP4 循环重开 decoder 失败时 `decoder_holder.reset()` 已释放对象但 `decoder_`
+    仍指向它 → 下一轮 `decoder_->read()` use-after-free → 崩溃线程占着 VPU/JPU 驱动锁
+    → 进程退出卡在 D 状态 → 僵尸进程不释放 9000 监听 socket → 前端 WS 永远握手不完成
+    （表现为 `网络正在连接，请稍候…` 一直转圈），而 `restart=unless-stopped` 因 PID1
+    未退出不触发，`docker restart`/普通 `reboot` 也会卡住。最后用 `sysrq-b` 强制重启恢复。
+- **代码修复**：
+  1. `run_single` 新增 `open_decoder()`，file-loop/reconnect 统一走它；失败时
+     `decoder_=nullptr` 并退避（不再 50ms 紧循环打 VPU），读循环顶部加空指针守卫；
+  2. 去掉“只要有告警就 release() 泄漏 decoder”：只有 `decoder.dump()` 异步占用时才保留
+     （`decoder_dump_used_`）；此前 ring/worker 告警也会泄漏一个 VPU 解码通道；
+  3. 预览检测快照年龄上限 1500ms → **5000ms**（2560 任务一轮 V3 两裁剪+vest+boat+行为
+     约 4s，旧阈值导致整路一个框都不画）；V3 的 `draw_box` 随预览缩放同步缩放
+     （否则头框按原图坐标画到半尺寸预览上，跑到画面外）；
+  4. 新增宿主看门狗 `tools/aidetect_watchdog.sh` + systemd timer：每 60s 探
+     `127.0.0.1:9000/health`，连续 3 次失败 → `docker restart`；仍不恢复 → sync 后
+     `sysrq-b` 强制重启（D 状态进程只能这样清）。已装到 206.25 并 enable。
+- **算法对齐（删除人数监控 + 7 算法）**：以 `test/aibox-model-web` 为唯一参考。
+  - **删除人数监控（人头）**：`model.hpp` 的 `head`/`head_count` spec、插件提取名单、
+    `server.hpp` 算法目录、`task.hpp` 的 `need_person/add_base("head")`、
+    `docker/labels` 的“人数监控”底板全部删除；`/algorithm/list` 已无 head_count。
+  - **权重/预处理**：vest/helmet/helmet_v3 的 alpha 1.0 → **1/255**；people_gather 与
+    people 同 spec（1/255 + obj_only）；helmet_v3 走 1/255 后类别分数不再饱和。
+  - **逻辑/参数**：people 单阈值（people_conf，删除 draw_conf 0.8 分档与形状门）；
+    deep 仅 `frame_w<2500`，1920~2499 同时跑 deep+整帧 NMS0.5；V3 改两人形裁剪
+    （114% + 头肩 1.36W×0.85H）、模型头框绘制/人形框跟踪、去重 IoU0.45、未戴优先；
+    vest 顶部 50%、去掉 48×96 最小裁剪与 0.95/0.99 就地抬阈值；旧 helmet 顶部 70%
+    +整框回退；behavior 上半身 110%W×60%H、0.4 过滤/0.5 分类、1s/10s/10s 确认；
+    boat 改 YOLOv8 三尺度解码 + 宽度分支（<2500/≥3000 class3≥0.3；2500~2999 alpha
+    1/255、class1/5≥0.15 或 class0/2/4、无救生衣框且 h≥1.2w 判未穿）；
+    boat 标签改“未穿戴救生衣”，旧 helmet 改“未佩戴安全帽”，gather 标签用“人员聚集”。
+  - **跟踪/确认**：IoU 0.12 + 中心距 0.75×max(w,h) 兜底、≥2 次命中才确认、
+    confirmed 2s/普通 max(3000, keep+grace+1000) TTL。
+  - **可视化**：V3 只红头框、人形框仍蓝；vest/helmet/boat/gather 红人形框；
+    标签按框顶向上堆叠；base 蓝框按绘制框 IoU>0.4 抑制。
+- **验证**：
+  - 恢复后 `curl -m 5 -o /dev/null -w '%{http_code}' :9000/health` = **401（1ms）**，
+    `/task/list` 36 路（32 ok / 4 connecting，上游故障）；
+  - 浏览器 `WS /ws/frame` 10s 收 **80 帧** 1920×1080；任务通道 704×576/1080p/4K
+    抓图均有框：测试_18 四人（未戴安全帽/未穿反光衣/未穿戴救生衣/打电话）、
+    测试_2 两人（4K，三类标签）、安全帽检测 office（红人形框+红头框+两行标签）；
+  - `preview dets=2 persons=1 age=1088` 证明框来自有效检测快照；
+  - `/algorithm/list` = people_gather/helmet/vest/smoking_call（无 head_count）；
+    容器 `/app/labels` 17 块底板、无“人数监控”。
+- **部署**：`aidetect:v1.4.2`→`v1.4.6` 热更（每次换容器 + sysrq 重启；旧容器改名后
+  `restart=no` 保留回滚）。镜像内容物 md5 见部署日志。
+- **遗留**：① boat 2500~2999 分支的 R/B 交换变体未实现（`convert_to` 不支持
+  BGR_PACKED，先按正常 RGB 跑顶部 70% 裁剪，已记 KNOWN-ISSUES KI-039）；
+  ② `people_conf` 仍取任务下发值（本机 0.8），与 `test/aibox-model-web` 代码默认 0.75
+  不同；③ 前端“转圈”文案仍只显示网络连接（服务端已恢复自动重启，文案优化未做）；
+  ④ 现场仍有 4 路 ISC 上游 `Input/output error`（非本服务问题）。
 > 只追加，不修改旧条目；最新在最上面。
 > 一条 = 一次可验证的交付，不是「今天工作了 6 小时」。
 > 「验证」必须写命令 + 真实结果，只写「测试通过」等于没写。

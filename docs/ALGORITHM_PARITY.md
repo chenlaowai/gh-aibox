@@ -167,3 +167,26 @@ get_boxes_from_any_detection(...)
    206.25 已用 5s active 合成 + 标签碰撞贴框接近。
 4. 告警视频：生产用 libdump 持续录制回溯；206.25 用 packet ring +
    worker fallback，优势是不额外占 ISC 会话，劣势是网关重启会丢片段。
+
+## 6. 2026-12-01 与 test/aibox-model-web 对齐后的口径（迭代 84，v1.4.6）
+
+> 第 1~5 节是生产逆向记录；本节是当前代码的**权威口径**。参考实现：
+> `test/aibox-model-web`（Python，权重/逻辑/参数已对齐 207.46）。
+
+| 算法 | 模型/输入 | 预处理 | 裁剪 | 阈值/逻辑 | 画框 |
+|---|---|---|---|---|---|
+| people / people_big | 640×384 / 832×480，obj_only | alpha 1/255 + CSC | deep 仅 `w<2500`（0.6 瓦片×4，NMS0.5）；1920~2499 再叠整帧；≥2500 用 people 整帧 | 单阈值 `threshold_for_people`；20×20、aspect0.12~1.6、h≤0.92H、w≤0.80W、area≤30%；最多 3/4 人裁剪 | 蓝人形框 |
+| vest | helmet.bmodel out0，224 | alpha **1/255** | 人形框顶部 50%（ch≥16，无 48×96 门槛） | out0 softmax class0 ≥ attr_thresh（默认 0.7） | 红/蓝人形框，`未穿反光衣` |
+| helmet_v3 | minor_helmet 256 | alpha **1/255** | ①114% 外扩 ②头肩 x-18%w,y-8%h,1.36w×0.85h | 行=4box+3class，`s_no=q4`/`s_helmet=q5`(prop)；头框 IoU0.45 去重；归属窗 ±20%w/−35%..+10%h；未戴优先；0.5 戴帽 / 0.6 未戴；5s、≥2 hits | 人形框跟踪/告警，**模型头框**绘制（红/蓝，粗 3） |
+| helmet（旧） | helmet.bmodel out1，224 | alpha **1/255** | 顶部 70% → 不足再整人框取 max | out1 class0 ≥ 0.8 | 人形框，`未佩戴安全帽` |
+| smoking_call | behavior 256 | alpha 1.0 | 上半身 x-5%w,y-5%h,110%w×60%h | 5 类 prop；conf 0.4 过滤 → 每类 0.5 → 取最高；全局只留 score×√area 最大 1 个；抽烟 1s / 打电话 10s / 玩手机 10s | 人形框，`抽烟/打电话/玩手机` |
+| boat_life_jacket | 256，YOLOv8 [1,1344,10] | 宽度分支：2500~2999 alpha **1/255**，其余 1.0 | 114% 外扩（2500~2999 另跑顶部 70%） | 分支 A：class3≥0.30；分支 B：class1/5≥0.15 或 class0/2/4，未检出救生衣框且 h≥1.2w 判未穿 | 人形框，`未穿戴救生衣`；救生衣框蓝框 |
+| people_gather | people 640×384 | 同 people | 复用底座计数 | 阈值同 people，exceed≥3，keep 3s | 人形框，`人员聚集` |
+| ~~head_count~~ | ~~head 832×480~~ | — | — | **已删除**（源码/模型提取/目录/底板/文案） | — |
+
+- 跟踪/确认统一：IoU 0.12 + 中心距 0.75×max(w,h) 兜底；≥2 次命中才确认；
+  confirmed 2s TTL，普通目标 max(3000, keep+grace+1000)。
+- 可视化：V3 确认只红头框、人形框仍蓝；vest/旧 helmet/boat/gather 红人形框；
+  base 蓝框与组代表框 IoU>0.4 抑制；标签按框顶向上堆叠、pending 带倒计时。
+- 已知偏差：boat 2560 的 R/B 交换变体未实现（KI-055）；2560 的 people 全帧分数
+  受软/硬解码差异影响（KI-056）。

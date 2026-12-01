@@ -52,3 +52,19 @@
    `/data/CT/project/ai/aibox-proxy-68` 启动，10443 监听正常。
 3. `.25` 6~8/30 路与生产实际出图数一致，属远程项目部网络问题，不再作为缺陷。
 4. 前端 `dist` 已覆盖，但 `.25` 的 dotnet 旧服务未重建，只重启读新 DB。
+
+## 2026-12-01 v1.4.x 热更流程（ADR-102 之后）
+
+1. 在盒子源码目录 `source env/env.sh && cmake --build build/aidetect -j8`；
+2. `docker build -t aidetect:vX.Y.Z -f docker/Dockerfile .`（镜像只 COPY 预编译二进制/底板）；
+3. `docker rename aidetect aidetect_<old>_<date>` + `docker update --restart=no aidetect_<old>`；
+4. 用原 env/binds 12 项 `docker create --name aidetect ... aidetect:vX.Y.Z`（脚本模板
+   `.work/box/deploy_image.sh`）；
+5. `sudo sync` 后 `sysrq-b` 强制重启（**不要** `docker restart`：36 路解码时退出会卡在
+   VPU 驱动 D 状态），起来后 `docker start aidetect`；
+6. 验证：`curl -m 5 -o /dev/null -w '%{http_code}' 127.0.0.1:9000/health` 应为 401（1ms 内）；
+   `docker logs --since 3m aidetect | grep -E 'HTTP/WS|task started|FATAL'`；
+   浏览器打开 `http://10.10.206.25/bi/current-preview` 应出图（WS 10s 约 40~80 帧）。
+7. 看门狗（一次性安装）：`install tools/aidetect_watchdog.sh /usr/local/bin/`，
+   `aidetect_watchdog.{service,timer}` 放 `/etc/systemd/system/`，
+   `systemctl enable --now aidetect_watchdog.timer`。

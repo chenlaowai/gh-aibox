@@ -513,3 +513,31 @@ commit: -
 - 2026-11-14 迭代 57：预热后 4.5 分钟 RSS 仅 +0.5MB（0.1MB/min），dmabuf 持平、
   dmabuf 总大小恒 21.5MB；此前记录的 4MB/min 来自启动阶段池化缓冲/arena 建立。
   若未来再现持续增长，再用 `AIDETECT_NO_INFER` / `AIDETECT_NO_PREVIEW` 二分定位。
+
+### KI-054 人数监控（head_count）已从代码删除，但数据库里可能仍有历史算法行
+
+- 现象：`tb_algo_mode`/`tb_algo_config`/`tb_task_algo` 里如果还留着 `head_count`/`head`
+  行，Web 任务配置下拉仍可能列出“人数监控”；新建任务引用它时 aidetect 会打印
+  `unsupported model: head_count` 并跳过该算法（不会崩）。
+- 影响：界面仍可能出现一个永远不出框的算法选项。
+- 待办：在维护窗口清理 DB 行；代码侧已无 head 模型/后处理/底板。
+
+### KI-055 boat 2500~2999 分支的 R/B 交换变体未实现
+
+- 参考实现 `detector.py` 对 `2500 <= frame_w < 3000` 会同时跑“正常 114% 裁剪”和
+  “顶部 70% + R/B 交换”两个变体；`bmcv.convert_to` 只接受 RGB_PACKED，宿主侧
+  `mat_to_bm_image` 产出 BGR_PACKED 会报 `convert_to error: not support FORMAT_BGR_PACKED`。
+- 当前实现：两个变体都按正常 RGB 跑（顶部 70% 仍保留），日志 `boat_life_jacket
+  narrow=1`；2560 救生衣正例可能比参考少。
+- 待办：换成 `vpp_convert_format` + 逐通道交换的合法预处理，或有 2560 正例后再验证。
+
+### KI-056 2560 任务的 people 全帧分数低于参考程序（软件解码 vs 硬件解码）
+
+- 现象：同一 MP4、同一 `people.bmodel`，参考程序（ffmpeg 软解 BGR）在 2560 上人形
+  最高 0.80~0.84；本服务 NV12 硬件解码走 `convert_format` CSC，实测最高 0.25~0.58，
+  在 `threshold_for_people=0.8` 下不出框。两边的 deep 条件也不同：工作区参考代码
+  是 `frame_w<2500`，机器上跑的是旧版（无该条件、2560 也分块），所以旧演示会出框。
+- 影响：2560 通道的人形/属性框比旧演示少；与工作区参考代码逻辑一致，但与旧演示
+  画面不一致。这是解码链路差异，不是阈值参数。
+- 待办：需要生产“同帧”对比确认生产 2560 的真实分数；若要追平软解分数，可评估
+  检测输入改 BGR/VPP 转换或对 people 加 0.05 实测补偿（参考程序注释里的做法）。
