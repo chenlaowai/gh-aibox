@@ -293,6 +293,28 @@ public:
             target_ttl_ms_ = std::max(500, std::atoi(tt));
         if (const char* ap = std::getenv("AIDETECT_CROP_PERSONS"))
             max_crop_persons_ = std::max(1, std::atoi(ap));
+        // 任务级参数（界面“人员底座”专栏）优先于环境变量默认值。
+        if (cfg_.max_crop_persons > 0)
+            max_crop_persons_ = std::max(1, cfg_.max_crop_persons);
+        if (cfg_.detect_interval_ms > 0)
+            detect_min_interval_ms_ = std::max(50, cfg_.detect_interval_ms);
+        // 可观测性：界面“人员底座”参数与各算法裁剪参数在构造时落日志，便于核对。
+        {
+            std::string line = "ui base max_crop=" + std::to_string(max_crop_persons_) +
+                               " detect_ms=" + std::to_string(detect_min_interval_ms_);
+            for (auto& rt : models_) {
+                if (!rt->spec) continue;
+                if (rt->spec->name == "people" || rt->spec->name == "people_big")
+                    line += " | " + rt->spec->name + " conf=" +
+                            std::to_string(rt->config.conf) + " deep=" +
+                            (rt->config.people_deep ? "1" : "0");
+                if (rt->config.crop_ratio > 0 || rt->config.crop_expand > 0)
+                    line += " | " + rt->spec->name + " crop=" +
+                            std::to_string(rt->config.crop_ratio) + " expand=" +
+                            std::to_string(rt->config.crop_expand);
+            }
+            log_info(cfg_.task_id + " " + line);
+        }
         if (const char* aw = std::getenv("AIDETECT_ATTR_MIN_CROP_W"))
             attr_min_crop_w_ = std::max(8, std::atoi(aw));
         if (const char* ah = std::getenv("AIDETECT_ATTR_MIN_CROP_H"))
@@ -1647,11 +1669,15 @@ private:
                             if (!merged) heads.push_back(hc);
                         }
                     };
-                    // ① production boxesCropPolicy: 114% of the person box.
-                    run_crop(static_cast<int>(p.x1 - pw * 0.07f),
-                             static_cast<int>(p.y1 - ph * 0.07f),
-                             static_cast<int>(pw * 1.14f),
-                             static_cast<int>(ph * 1.14f));
+                    // ① production boxesCropPolicy: 114% of the person box
+                    // (界面“裁剪外扩”可调，默认 1.14).
+                    const float expand = rt->config.crop_expand > 0
+                                             ? rt->config.crop_expand
+                                             : 1.14f;
+                    run_crop(static_cast<int>(p.x1 - pw * (expand - 1.0f) * 0.5f),
+                             static_cast<int>(p.y1 - ph * (expand - 1.0f) * 0.5f),
+                             static_cast<int>(pw * expand),
+                             static_cast<int>(ph * expand));
                     // ② head/shoulder crop (heads sit above the person box top).
                     run_crop(static_cast<int>(p.x1 - pw * 0.18f),
                              static_cast<int>(p.y1 - ph * 0.08f),
@@ -2040,7 +2066,11 @@ private:
                 // from the config (vest default 0.70, helmet default 0.80).
                 // The old 0.95/0.99 floors overrode the user/task value and
                 // made vest alarms impossible at the calibrated 0.7.
-                float prob = classify(rt->spec->name == "helmet" ? 0.70f : 0.50f);
+                const float crop_ratio =
+                    rt->config.crop_ratio > 0
+                        ? rt->config.crop_ratio
+                        : (rt->spec->name == "helmet" ? 0.70f : 0.50f);
+                float prob = classify(crop_ratio);
                 // Helmet: a second full-person crop recovers heads clipped by
                 // the top-70% box, but only runs for uncertain cases.
                 if (prob >= 0 && prob < need && rt->spec->name == "helmet") {
@@ -3344,6 +3374,11 @@ private:
             tc = pending_cfg_;
             has_pending_cfg_ = false;
         }
+        // 界面改人员底座参数后热更新立即生效。
+        if (tc.max_crop_persons > 0)
+            max_crop_persons_ = std::max(1, tc.max_crop_persons);
+        if (tc.detect_interval_ms > 0)
+            detect_min_interval_ms_ = std::max(50, tc.detect_interval_ms);
         std::vector<std::unique_ptr<ModelRuntime>> fresh;
         for (auto& m : tc.models) {
             const ModelSpec* spec = scheduler_.spec(m.name);
@@ -3463,7 +3498,9 @@ private:
             if (rt->spec) ensure_label_plate(rt->spec->report_content);
         log_info(tc.task_id + " hot config applied models=" +
                  std::to_string(nmodels) + " rois=" +
-                 std::to_string(nrois));
+                 std::to_string(nrois) + " max_crop=" +
+                 std::to_string(max_crop_persons_) + " detect_ms=" +
+                 std::to_string(detect_min_interval_ms_));
     }
     void process_frame(sail::BMImage& frame, sail::Handle& handle,
                        sail::Bmcv& bmcv, int& frame_id) {

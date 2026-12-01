@@ -449,6 +449,11 @@ struct ModelConfig {
     // Production task-level "人员检测基础配置" (UserData).
     float people_conf = 0.3f;      // threshold_for_people
     bool people_deep = false;      // enable_people_deep_mode
+    // UI 对齐 test/aibox-model-web 后新增的可调参数（由任务 valueConfig 下发）。
+    float crop_ratio = 0.0f;       // vest/helmet: 人形框顶部裁剪比例
+    float crop_expand = 0.0f;      // helmet_v3: 人形框外扩倍数
+    int max_crop_persons = 0;      // 每轮最多裁剪人数（0=默认/环境变量）
+    int detect_interval_ms = 0;    // 检测间隔（0=默认/环境变量）
     std::vector<std::vector<std::pair<float, float>>> polygons;  // normalized 0..1
 };
 
@@ -461,6 +466,9 @@ struct TaskConfig {
     int detect_section = 10;
     int video_duration = 10;
     int cooldown_seconds = 180;
+    // 界面（对齐 aibox-model-web）可调的任务级参数，由任一 model 的 valueConfig 下发。
+    int max_crop_persons = 0;
+    int detect_interval_ms = 0;
     std::vector<ModelConfig> models;
 
     const ModelConfig* find_model(const std::string& name) const {
@@ -603,8 +611,20 @@ inline TaskConfig parse_task_config(const Json& root) {
                         code == "helmet_3cls_no_sleeve_sec" ||
                         code == "safety_jacket_duration_sec" ||
                         code == "threshold_ppe_alarm_duration_sec" ||
+                        code == "keep_sec" ||
                         code == "no_suit_keep_sec")
                         mc.keep_sec = parse_float(c, "configValue", mc.keep_sec);
+                    // 对齐 test/aibox-model-web 后新增的界面参数。
+                    if (code == "crop_ratio")
+                        mc.crop_ratio = parse_float(c, "configValue", mc.crop_ratio);
+                    if (code == "crop_expand")
+                        mc.crop_expand = parse_float(c, "configValue", mc.crop_expand);
+                    if (code == "max_crop_persons")
+                        mc.max_crop_persons = parse_int(c, "configValue", mc.max_crop_persons);
+                    if (code == "detect_interval_ms")
+                        mc.detect_interval_ms = parse_int(c, "configValue", mc.detect_interval_ms);
+                    if (code == "smoking_max_sec")
+                        mc.smoking_keep_sec = parse_float(c, "configValue", mc.smoking_keep_sec);
                     // Production names this parameter differently per
                     // algorithm (helmet_v3_repeat_sec, safety_jacket_alarm_sec,
                     // helmet_3cls_*_alarm_sec, ...).  Accept the explicit list
@@ -665,6 +685,9 @@ inline TaskConfig parse_task_config(const Json& root) {
                     } catch (...) {}
                 }
             }
+            // 任务级参数取所有 model 中的最大值（界面把人员底座参数复制到每个算法）。
+            cfg.max_crop_persons = std::max(cfg.max_crop_persons, mc.max_crop_persons);
+            cfg.detect_interval_ms = std::max(cfg.detect_interval_ms, mc.detect_interval_ms);
             cfg.models.push_back(std::move(mc));
         }
     }

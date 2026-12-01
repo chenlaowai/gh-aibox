@@ -115,6 +115,13 @@ bash env/test_sail.sh
 - 算法对齐口径（2026-12-01 起）：以 `test/aibox-model-web` 为唯一参考；`people/people_big/vest/helmet/helmet_v3` 都是 alpha `1/255`，`behavior` 1.0，`boat` 按宽度分支（2500~2999 用 1/255）。`head`/`head_count`（人数监控）已删除，禁止重新引入。
 - 宿主看门狗：`tools/aidetect_watchdog.sh` + `aidetect_watchdog.{service,timer}` 安装到 `/usr/local/bin` 与 `/etc/systemd/system`，每 60s 探 `127.0.0.1:9000/health`（401 也算活着）；连续 3 次失败 `docker restart`，仍失败 sync 后 `sysrq-b` 强制重启（D 状态进程只能这样清，见 ADR-102）。部署新版本用 `docker create` 新容器 + 改名旧容器（restart=no）+ sysrq 重启，旧容器保留回滚。
 - 新增环境变量：`AIDETECT_PEOPLE_CONF`（覆盖 people 单阈值，调试用）、`AIDETECT_PEOPLE_DEEP_INTERVAL_MS` 仍存在但 deep 模式已改成每轮重跑（参考实现没有缓存）。
+- 前端算法配置：参数目录在 `web/src/constants/algoConfigCatalog.ts`，卡片组件
+  `web/src/views/bi/task-management/AlgoConfigCards.vue`；新增/修改参数必须同步
+  `test/aibox-model-web/algorithms.py` 的默认值/范围/步进，并在 aidetect 的
+  `common.hpp parse_task_config` 里消费对应 code。
+- 前端构建/部署：`cd web && TMP=%CD%\.tmpbuild TEMP=%CD%\.tmpbuild npm run build`
+  （Windows 下 esbuild 清理系统 TEMP 可能被拦截），产物 `web/dist` 覆盖
+  `.25:/data/transtation/nginx/project/aibox/dist`（先备份 `dist.bak_*`），刷新浏览器即生效，无需重启服务。
 - 告警视频：只用 `decoder.dump`（H.264/H.265），调用后必须继续读 post 秒；路径字符串必须用成员保存（见 KNOWN-ISSUES TRAP-010/011）。
 - 合流：`bmcv.imdecode/resize/image_copy_to/imencode`；copy 前必须把 tile 格式转成 canvas 格式（TRAP-009）。
 - Compose：已安装 v2.29.7；`docker-compose.yml` 需要 `AIDETECT_JWT_SECRET` 环境变量。

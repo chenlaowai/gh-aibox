@@ -1,11 +1,63 @@
 <!-- pm:meta
-iteration: 84
+iteration: 85
 updated: 2026-12-01
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 85 — 2026-12-01 — 任务算法配置界面重构为 aibox-model-web 风格（人员底座 + 一算法一专栏 + 滑杆/输入）
+
+- **需求**：把「任务管理 → 编辑任务」的算法配置改成 test/aibox-model-web 的布局：顶部固定
+  “人员底座”参数专栏，下面每个算法一张卡片，参数用滑杆且可直接输入；界面可调参数与
+  参考实现完全对齐。
+- **实现（前端）**：
+  - 新增 `web/src/constants/algoConfigCatalog.ts`：按 `algorithms.py` 定义 7 个算法的
+    参数（默认值/范围/步进/单位/说明）与人员底座 4 参数（people_conf 0.05~0.95/0.01/0.75、
+    people_deep 开关默认开、max_crop_persons 1~12/4、detect_interval_ms 50~1000/10/300）。
+  - 新增 `web/src/views/bi/task-management/AlgoConfigCards.vue`：人员底座卡片 + 算法卡片
+    网格；每卡片有启用开关、minor 徽标、模型说明、描述、可折叠“参数”；数字参数 =
+    `n-slider` + `n-input-number` 双向绑定，开关参数 = `n-switch`；禁用卡片半透明但参数可见。
+  - `AddOrEdit.vue` 移除旧的 8 列复选框 + 平铺 `n-input-number` 表单，改为
+    `<AlgoConfigCards>`；保存时由组件 `collect()` 生成 `taskAlgoRequest`。
+  - 后端 DTO 没有 `code`，组件用 DB 参数特征反推算法 code（safety_jacket_*→boat、
+    helmet_v3*→V3、helmet_3cls_no_vest*→vest、helmet_3cls_no_helmet*→helmet、
+    behavior_enable/ciga→smoking、cluster_*→gather），历史算法按名称兜底；
+    `head_count`/`head` 从卡片与选择中剔除。
+  - 人员底座参数保存时复制到每个已选算法的 `valueConfig`（与生产任务结构一致，
+    aidetect 取全任务最大值），code 为 threshold_for_people / enable_people_deep_mode /
+    max_crop_persons / detect_interval_ms。
+- **实现（C++，让新参数真正生效）**：
+  - `common.hpp`：ModelConfig 新增 `crop_ratio`/`crop_expand`/`max_crop_persons`/
+    `detect_interval_ms`，TaskConfig 聚合后两个；parse 支持 `crop_ratio`、`crop_expand`、
+    `max_crop_persons`、`detect_interval_ms`、`smoking_max_sec`、通用 `keep_sec`。
+  - `task.hpp`：vest/旧 helmet 裁剪比例改用 `crop_ratio`（默认 0.5/0.7）；V3 外扩改用
+    `crop_expand`（默认 1.14）；人员底座 `max_crop_persons`/`detect_interval_ms` 覆盖
+    环境变量默认；构造与热更新都打印 `ui base max_crop=.. detect_ms=..` 及各算法
+    `crop/expand` 便于核对。
+  - `server.hpp`：`config_signature()` 纳入新字段，界面改参数后 10s 内热更新生效。
+- **验证**：
+  - 编辑页（测试_1）截图：顶部人员底座 4 参数（0.80/开/4/300），下面两列算法卡片，
+    反光衣/安全帽V3 启用、旧安全帽禁用；滑杆与数字框同时可改，控制台零报错。
+  - 参数保存/回读：人员阈值 0.80 → 0.66 → 保存 → 重新打开显示 0.66 → 还原 0.80；
+    `TaskAlgoConfigDetail` 里 vest 的配置已含
+    `threshold_for_people/enable_people_deep_mode/max_crop_persons/detect_interval_ms/
+    helmet_3cls_no_vest_threshold/nms_thresh/exceed_num/helmet_3cls_no_vest_sec/
+    helmet_3cls_no_vest_alarm_sec/crop_ratio`，V3 含 `crop_expand`，smoking 含
+    `smoking_max_sec/calling_max_sec/playing_max_sec/repeat_sec` 与三个 enable。
+  - 运行期：aidetect v1.4.8 日志
+    `ui base max_crop=4 detect_ms=300 | vest crop=0.500000 expand=0 | helmet_v3 crop=0 expand=1.140000 | people_big conf=0.800000 deep=1`；
+    界面把检测间隔改成 500 后 10s 内日志 `hot config applied models=5 rois=0 max_crop=4 detect_ms=500`，
+    还原 300 后同样生效。
+  - 新增任务页（无 id）同样渲染人员底座+7 张算法卡，全部未启用。
+- **部署**：`web/dist` 覆盖 `.25:/data/transtation/nginx/project/aibox/dist`（旧 dist 备份为
+  `dist.bak_<时间>`），刷新页面即生效；aidetect 升到 **v1.4.8**（新容器 + 旧容器
+  `restart=no` 保留）。
+- **aibox-model-web 运行方式澄清**：它**不是 docker**，是 Flask `python3 app.py --port 10000`
+  （`run.sh` / `stop.sh`），盒子重启不会自启；本轮已重新 `bash run.sh` 恢复（pid 6756）。
+- **遗留**：① `crowd_head` 在 DB 没有 algo_mode 行，界面暂不显示该卡（aidetect 仍支持）；
+  ② 历史算法（person/reflectivejacket/...）用 DB 参数兜底渲染，未做滑杆目录；
+  ③ DB 里 `head_count` 行仍在（界面已过滤，代码已删）；④ 卡片描述单行省略，悬停可看全。
 ### 迭代 84 — 2026-12-01 — 预览“一直转圈”根因修复 + 删除人数监控 + 与 test/aibox-model-web 算法对齐（v1.4.6）
 
 - **预览转圈根因（现场实证）**：06:25 之后 9000 端口 TCP 能连、HTTP/WS 永远不应答。

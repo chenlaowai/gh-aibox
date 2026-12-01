@@ -721,6 +721,8 @@ public:
               << ',' << m.smoking_keep_sec << ',' << m.smoking_thresh
               << ',' << m.calling_thresh << ',' << m.phone_thresh
               << ',' << m.cluster_expand << ',' << m.cluster_people
+              << ',' << m.crop_ratio << ',' << m.crop_expand
+              << ',' << m.max_crop_persons << ',' << m.detect_interval_ms
               << ',' << (m.behavior_enable_smoking ? 1 : 0)
               << ',' << (m.behavior_enable_calling ? 1 : 0)
               << ',' << (m.behavior_enable_playing ? 1 : 0)

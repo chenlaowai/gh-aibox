@@ -6,6 +6,7 @@ import { useResponsiveHeight } from '@/hooks/useResponsiveHeight'
 import CardHeader from '@/components/common/CardHeader.vue'
 import { useAuthStore } from '@/store/auth'
 import { triggerAiTaskReload } from '@/services/aiTask'
+import AlgoConfigCards from './AlgoConfigCards.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -16,15 +17,9 @@ const { formRef, validate } = useNaiveForm()
 // 响应式高度计算 - 适配autofit缩放 (278px是表单上方的固定高度)
 const { height: formHeight } = useResponsiveHeight(278)
 
-enum AuthorizationStatus {
-  Unauthorized = 0,
-  Authorized = 1,
-}
 
 const channelOpts = ref<{ label: string, value: string }[]>([])
 const algoModeList = ref<API.GetAlgoModeDropdownResult[]>([])
-const authorizedAlgorithms = computed(() => algoModeList.value.filter(item => item.authorizationStatus === AuthorizationStatus.Authorized))
-const unauthorizedAlgorithms = computed(() => algoModeList.value.filter(item => item.authorizationStatus === AuthorizationStatus.Unauthorized))
 
 // 任务编码（用于编辑模式）
 const taskId = ref(route.params.id as string || '')
@@ -54,106 +49,8 @@ const formModel = ref<TaskForm>({
   detectSection: 30,
 })
 
-interface AlgoConfigVO {
-  algoId: string
-  algoName: string
-  configs: Array<API.TaskAlgoConfig & {
-    step?: number
-    min?: number
-    max?: number
-    options?: { label: string, value: string }[]
-  }>
-}
-
-// 缓存管理器
-const algoConfigCache = reactive(new Map<string, any[]>())
-
 const selectedAlgoIds = ref<string[]>([]) // 选中的算法ID数组（用于界面绑定）
-const currentConfigs = ref<AlgoConfigVO[]>([]) // 当前选中的配置项
-
-// 监听选中算法的变化，自动转换数据格式
-watch(selectedAlgoIds, async (newIds, oldIds) => {
-  const added = newIds.filter(id => !oldIds.includes(id))
-
-  for (const algoId of added) {
-    await loadAlgoConfig(algoId)
-  }
-
-  updateCurrentConfigs()
-}, { deep: true })
-
-// Production stores each parameter's type/range/options in tb_algo_config:
-// value_type = input-number | switch | select, and remark is a JSON object
-// {min,max,step,options}. Flatten it for the renderer.
-function normalizeConfig(c: any) {
-  let meta: any = {}
-  if (c?.remark && typeof c.remark === 'string' && c.remark.trim().startsWith('{')) {
-    try { meta = JSON.parse(c.remark) } catch {}
-  }
-  const out = { ...c, ...meta }
-  if (out.valueType === 'select') {
-    const n = Number(out.configValue)
-    out.configValue = Number.isFinite(n) ? String(n) : String(out.configValue ?? '')
-    out.options = (out.options || []).map((o: any) => ({ ...o, value: String(o.value) }))
-  }
-  return out
-}
-
-async function loadAlgoConfig(algoId: string) {
-  if (algoConfigCache.has(algoId)) {
-    console.log(`从缓存加载算法${algoId}的配置`)
-    return
-  }
-  try {
-    console.log(`请求算法${algoId}的配置`)
-    const [error, res]: any = await utils.tryit(api.algoMode.getAlgoModeGetAlgoModelConfig)({
-      algoId,
-    })
-    if (error || !res.isSuccess)
-      throw error
-    const defaults = (res.data || []).map(normalizeConfig)
-    // Existing tasks may still carry only the old three parameters. Merge by
-    // code so newly-added production parameters appear with their defaults
-    // while the task's saved values win.
-    // Add mode has no taskDetail yet.  The old `idx !== -1` check treated
-    // undefined as true and then dereferenced `taskDetail.value!`, so every
-    // algorithm checked on the 新增任务 page threw and left the config area
-    // blank.  Only read saved values when the detail really exists.
-    const taskAlgo = taskDetail.value?.taskAlgoResult
-    const idx = taskAlgo ? taskAlgo.findIndex(item => item.algoId === algoId) : -1
-    const saved = (idx >= 0 && taskAlgo?.[idx])
-      ? (taskAlgo[idx].valueConfig || [])
-      : []
-    if (saved.length > 0) {
-      const byCode = new Map<string, any>(saved.map((x: any) => [x.code, x]))
-      algoConfigCache.set(algoId, defaults.map((d: any) => {
-        const s = byCode.get(d.code)
-        return s ? normalizeConfig({ ...d, configValue: s.configValue }) : d
-      }))
-    }
-    else {
-      algoConfigCache.set(algoId, defaults)
-    }
-  }
-  catch (error) {
-    console.error(`加载算法${algoId}配置失败`, error)
-  }
-}
-
-function updateCurrentConfigs() {
-  currentConfigs.value = []
-  selectedAlgoIds.value.forEach((algoId) => {
-    const algoName = algoModeList.value.find(algo => algo.id === algoId)?.name
-    const configs = algoConfigCache.get(algoId)
-    if (configs) {
-      currentConfigs.value.push({
-        algoId,
-        algoName: algoName || '',
-        configs,
-      })
-    }
-  })
-}
+const algoConfigRef = ref<InstanceType<typeof AlgoConfigCards> | null>(null)
 
 // 表单验证规则
 const rules = {
@@ -210,13 +107,10 @@ async function initFormData() {
   }
 }
 
-// 将选中的算法ID转换为TaskAlgoRequest格式
-function convertSelectedAlgosToRequest(algoIds: string[]): API.TaskAlgoRequest[] {
-  return algoIds.map(algoId => ({
-    algoId,
-    valueConfig: currentConfigs.value.find(item => item.algoId === algoId)?.configs || [],
-  }),
-  )
+// 将选中的算法ID转换为 TaskAlgoRequest：参数由 AlgoConfigCards 按
+// “人员底座 + 每算法参数”生成（code 与 aidetect 的 parse_task_config 对齐）。
+function convertSelectedAlgosToRequest(_algoIds: string[]): API.TaskAlgoRequest[] {
+  return (algoConfigRef.value?.collect?.() || []) as API.TaskAlgoRequest[]
 }
 
 // 保存任务
@@ -276,9 +170,8 @@ onMounted(async () => {
     if (error || !res.isSuccess)
       return
     algoModeList.value = res.data || []
-    // selectedAlgoIds may have been initialized before this request finished;
-    // refresh the card headings with the real algorithm names.
-    updateCurrentConfigs()
+    // AlgoConfigCards 监听 algoModeList 自动重建卡片；任务详情可能先到，
+    // 组件内部会按 taskAlgo 合并已保存的参数值。
   }).catch((error) => {
     console.error('获取算法配置列表失败', error)
   })
@@ -364,120 +257,18 @@ onMounted(async () => {
               />
             </n-form-item>
           </n-gi>
-          <!-- 算法配置 -->
+          <!-- 算法配置：人员底座 + 每算法一个专栏（对齐 aibox-model-web） -->
           <n-gi :span="4">
             <CardHeader title="算法配置">
-              <n-form-item path="configItems" class="mt-[20px]">
-                <n-tabs type="line" animated>
-                  <!-- 已授权标签页 -->
-                  <n-tab-pane name="authorizedAlgorithms" tab="已授权-可完全使用">
-                    <n-checkbox-group v-model:value="selectedAlgoIds">
-                      <n-grid :cols="8" :x-gap="16" :y-gap="12">
-                        <n-gi v-for="item in authorizedAlgorithms" :key="item.id">
-                          <n-checkbox :value="item.id" class="w-full">
-                            <span class="text-center text-sm">{{ item.name }}</span>
-                          </n-checkbox>
-                        </n-gi>
-                      </n-grid>
-                    </n-checkbox-group>
-                  </n-tab-pane>
-
-                  <!-- 未授权标签页 -->
-                  <n-tab-pane name="unauthorized" tab="未授权-可体验使用">
-                    <n-checkbox-group v-model:value="selectedAlgoIds">
-                      <n-grid :cols="8" :x-gap="16" :y-gap="12">
-                        <n-gi v-for="item in unauthorizedAlgorithms" :key="item.id">
-                          <n-checkbox :value="item.id" class="w-full">
-                            <span class="text-center text-sm">{{ item.name }}</span>
-                          </n-checkbox>
-                        </n-gi>
-                      </n-grid>
-                    </n-checkbox-group>
-                  </n-tab-pane>
-                </n-tabs>
-              </n-form-item>
-            </CardHeader>
-          </n-gi>
-
-          <n-gi v-if="currentConfigs.length" :span="4">
-            <div>
-              <div
-                v-for="algo in currentConfigs"
-                :key="algo.algoName"
-                class="algo-config-card"
-              >
-                <div>
-                  <h4 class="mb-4 text-lg text-white font-medium">
-                    {{ algo.algoName || '算法配置' }}
-                  </h4>
-                </div>
-                <n-grid :cols="4" :y-gap="12">
-                  <n-gi
-                    v-for="config in algo.configs"
-                    :key="config.configId || config.code"
-                  >
-                    <n-form-item :label="config.name" label-placement="left">
-                      <n-input-number
-                        v-if="config.valueType === 'input-number'"
-                        :value="Number(config.configValue)"
-                        :precision="2"
-                        :step="config.step !== undefined ? Number(config.step) : 0.1"
-                        :placeholder="`请输入${config.name}`"
-                        @update:value="val => config.configValue = val === null ? '' : String(val)"
-                      />
-                      <n-switch
-                        v-else-if="config.valueType === 'switch'"
-                        :value="String(config.configValue) === 'true' || String(config.configValue) === '1'"
-                        @update:value="val => config.configValue = val ? '1' : '0'"
-                      />
-                      <n-select
-                        v-else-if="config.valueType === 'select'"
-                        v-model:value="config.configValue"
-                        :options="config.options"
-                        :placeholder="`请选择${config.name}`"
-                      />
-                      <n-slider
-                        v-else-if="config.valueType === 'slider'"
-                        :value="config.configValue === '' || config.configValue === null || config.configValue === undefined ? 0.5 : Number(config.configValue)"
-                        :min="config.min !== undefined ? Number(config.min) : 0"
-                        :max="config.max !== undefined ? Number(config.max) : 1"
-                        :step="config.step !== undefined ? Number(config.step) : 0.1"
-                        @update:value="val => config.configValue = String(val)"
-                      />
-                      <n-checkbox
-                        v-else-if="config.valueType === 'checkbox'"
-                        :checked="String(config.configValue) === 'true'"
-                        @update:checked="val => config.configValue = String(val)"
-                      />
-                      <n-radio-group
-                        v-else-if="config.valueType === 'radio'"
-                        v-model:value="config.configValue"
-                        :name="config.code"
-                      >
-                        <n-space>
-                          <n-radio
-                            v-for="opt in config.options"
-                            :key="opt.value"
-                            :value="opt.value"
-                          >
-                            {{ opt.label }}
-                          </n-radio>
-                        </n-space>
-                      </n-radio-group>
-                      <n-input
-                        v-else-if="config.valueType === 'input'"
-                        v-model:value="config.configValue"
-                        v-trim
-                        :placeholder="`请输入${config.name}`"
-                      />
-                    </n-form-item>
-                  </n-gi>
-                  <n-gi v-if="!algo.configs.length">
-                    <n-empty description="该算法暂无可配置参数" />
-                  </n-gi>
-                </n-grid>
+              <div class="mt-[16px]">
+                <AlgoConfigCards
+                  ref="algoConfigRef"
+                  v-model:selected="selectedAlgoIds"
+                  :algos="algoModeList"
+                  :task-algo="taskDetail?.taskAlgoResult"
+                />
               </div>
-            </div>
+            </CardHeader>
           </n-gi>
         </n-grid>
       </n-form>

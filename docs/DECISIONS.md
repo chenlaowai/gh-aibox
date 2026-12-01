@@ -1594,3 +1594,27 @@ commit: -
 - 代价：V3 每人两次裁剪，2560/4K 单轮时间增加；boat 2560 的 R/B 交换变体未实现
   （KI-039）；`people_conf` 仍取任务下发值（0.8），与参考代码默认 0.75 不同。
 - 取代：ADR-099/100/101 中与上述冲突的裁剪比例、阈值下限和 V3 几何头框决定。
+
+### ADR-104 算法配置界面按 aibox-model-web 重构：前端参数目录 + valueConfig code 对齐
+
+- 日期：2026-12-01（迭代 85）
+- 背景：旧界面是 8 列复选框 + 平铺数字输入，参数项/默认值/范围与 `test/aibox-model-web`
+  不一致；参考界面是“顶部人员底座 + 一算法一专栏 + 滑杆/数字输入”，且后端算法下拉 DTO
+  只有 Id/Name、没有 code。
+- 决定：
+  1. 前端新增 `constants/algoConfigCatalog.ts`，按 `algorithms.py` 固化 7 个算法的
+     默认值/范围/步进/开关与人员底座 4 参数；卡片组件 `AlgoConfigCards.vue` 渲染
+     （n-slider + n-input-number 双向绑定、n-switch、可折叠参数）。
+  2. 不修改 .NET 后端/DB：`tb_task_algo.value_config` 本来就是任意 `TaskAlgoConfig`
+     JSON 列表，`collect()` 直接按 aidetect 的 code 生成——新增参数（crop_ratio/
+     crop_expand/max_crop_persons/detect_interval_ms/smoking_max_sec）也能持久化。
+  3. 人员底座参数复制进每个已选算法的 valueConfig（生产任务结构如此；aidetect 取
+     全任务最大值）；读取时取任一算法的值。
+  4. 算法 code 由 DB 参数特征反推（DTO 无 code），历史算法按名称兜底并保留 DB 参数
+     编辑，`head_count`/`head` 从界面和选择中剔除。
+  5. C++ 新增对应字段/解析/使用（crop_ratio、crop_expand、max_crop_persons、
+     detect_interval_ms、smoking_max_sec、通用 keep_sec），并纳入 `config_signature`
+     以支持 10s 热更新。
+- 代价：前端多一份参数目录，改动参考实现参数时需要同步；历史算法没有统一滑杆目录；
+  `crowd_head` 无 DB algo_mode 行暂不显示；DB 的 head_count 行未清理（界面已过滤）。
+- 取代：旧的“参数全部从 tb_algo_config 渲染、无人员底座卡片”的界面实现。

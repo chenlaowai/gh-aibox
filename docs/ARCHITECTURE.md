@@ -79,6 +79,11 @@ env/sdk/
 
 ### 模块
 
+- 前端任务算法配置：`web/src/views/bi/task-management/AddOrEdit.vue` 引入
+  `AlgoConfigCards.vue`（顶部人员底座 + 每算法一张卡片，滑杆+数字输入）；参数目录在
+  `web/src/constants/algoConfigCatalog.ts`，保存时生成 `taskAlgoRequest[].valueConfig`
+  （code 与 aidetect `parse_task_config` 对齐，人员底座参数复制到每个算法）。后端 DTO
+  没有算法 code，卡片用 DB 参数特征反推（见 ADR-104）。
 - `main.cpp`：启动后 2s 首轮 `reconcile_from_backend`，随后常驻线程每 2s 同步兜底；前端保存成功后直接 POST 9000 `/task/reload_config`（CORS+JWT），`TaskManager` 拉新配置后调用 Task 热更新（推理线程帧间重建 models/ROI，不释放槽位）；仅源地址/任务名变化才 stop/start。每轮还调用 `supervise_stalled_tasks`：曾出帧、2 分钟无帧的任务按 30s 间隔逐个 stop/start（10 分钟退避），用于打破 `Decoder::read()` 永久阻塞；从未出帧的任务不重启，避免 ISC 会话被抢。
 - `common.hpp`：`AppConfig`/`TaskConfig` 解析、JWT HS256、HTTP client、`/proc`/`sail` metrics、文件工具。
 - `model.hpp`：`ModelSpec` 注册表（reflectivejacket/reflectivejacket_sky/safetyhelmet/lifejacket/cigarette/person/people/people_big/vest/helmet/helmet_v3/smoking_call/boat_life_jacket/people_gather/crowd_head）；`head`/`head_count`（人数监控）已于 2026-12-01 删除，不要再加；`ModelInstance` 支持多输出；`ModelScheduler` 按 busy 选实例、按 `AIDETECT_MAX_INSTANCES` 扩容。**推理准入是 FIFO 票据闸门**：`enter_queue()` 按到达顺序放行、最多 `AIDETECT_INFER_CONCURRENCY`（默认 2）个并发，取代原全局 `infer_mu_`（ADR-079）；每模型实例池 `max(1, 并发/2)`，避免同模型任务挤在一个 engine 锁上。`AIDETECT_PROFILE`（或容器内 `/tmp/aidetect_profile`）打开每模型 `n/avg/wait_avg/max/peak_pending` 统计，用来区分“等锁”和“TPU 计算”。

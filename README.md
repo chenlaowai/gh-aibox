@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 84
+iteration: 85
 updated: 2026-12-01
 commit: -
 -->
@@ -10,6 +10,16 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-01 功能（四十九）**：任务算法配置界面重构为 aibox-model-web 风格（v1.4.8）。
+  编辑任务页改为：顶部固定「人员底座」专栏（人员检测阈值/大分辨率人员检测/最多裁剪人数/
+  检测间隔），下面每个算法一张专栏卡片（启用开关 + minor + 模型说明 + 可折叠参数）；
+  数字参数全部是 **滑杆 + 数字输入框** 双向绑定，开关用 switch。参数目录
+  `web/src/constants/algoConfigCatalog.ts` 与 `test/aibox-model-web/algorithms.py` 的
+  默认值/范围/步进完全一致；人员底座参数会复制进每个已选算法的 valueConfig。
+  C++ 同步支持新参数（crop_ratio/crop_expand/max_crop_persons/detect_interval_ms/
+  smoking_max_sec），并纳入热更新签名。实测保存回读、10s 内热生效（detect_ms 300→500→300）、
+  编辑页/新增页截图均正常。注意 `aibox-model-web` **不是 docker**，是 10000 端口的
+  Flask 进程（run.sh/stop.sh），盒子重启不会自启。
 - **2026-12-01 修复（四十八）**：预览“一直转圈”根因 + 删除人数监控 + 算法对齐（v1.4.6）。
   ① 根因：MP4 循环重开 decoder 失败时 `decoder_holder.reset()` 后 `decoder_` 悬空，
   下一轮 `read()` use-after-free 崩溃；崩溃线程占着 VPU/JPU 驱动锁卡在 D 状态，
@@ -376,6 +386,11 @@ commit: -
     可在 10s 无帧时给出“监控画面可能异常/重新连接”提示（`web/src/views/bi/current-preview`）。
 20. 数据库里 `tb_algo_mode` 若仍有 `head_count`/`head` 行，界面仍可能列出人数监控；
     代码侧已按“unsupported model”忽略，数据清理需要单独执行（本机 DB 未改）。
+21. 算法配置界面：`crowd_head` 在 DB 没有 `tb_algo_mode` 行，暂不显示卡片（aidetect 仍支持）；
+    历史算法（person/reflectivejacket/...）只在被任务选中时用 DB 参数兜底渲染，未做
+    与参考目录一致的滑杆；卡片描述单行省略，可悬停查看全文。
+22. 前端构建注意：Windows 下 esbuild 清理 `%TEMP%` 可能被拦截，需把 `TMP/TEMP` 指到
+    `web/.tmpbuild`；部署只替换 nginx 的 `dist`（旧目录自动备份 `dist.bak_*`），无需重启服务。
 
 ## 5 分钟跑起来
 
