@@ -95,6 +95,15 @@ int main(int argc, char** argv) {
                 // running Task (reconcile used to be one-shot).
                 manager.reconcile_from_backend();
                 manager.supervise_stalled_tasks();
+                // 参数配置 (视频录制时长 / 回溯比例) is global like production's
+                // VideoRecordSec/VideoRecordPrefix; poll it less often than the
+                // task configs (the UI edit only needs to land within 30s).
+                static int64_t last_params_ms = 0;
+                const int64_t nowms = now_ms();
+                if (nowms - last_params_ms > 30000) {
+                    last_params_ms = nowms;
+                    manager.refresh_recording_params();
+                }
                 // 2s keeps a saved ROI/algorithm edit visually "live" while
                 // still being cheap (the backend query is local and only
                 // 36 task configs are compared).
@@ -107,7 +116,7 @@ int main(int argc, char** argv) {
     // handles vs 117 at start, 19 of 32 tasks dark).  Restart the process
     // before that happens: docker `--restart unless-stopped` brings it back in
     // seconds and the tasks are reconciled from the backend.
-    std::thread([&manager]() {
+    std::thread([&manager, &hub]() {
         const int max_dmabuf =
             std::getenv("AIDETECT_WATCHDOG_DMABUF")
                 ? std::atoi(std::getenv("AIDETECT_WATCHDOG_DMABUF"))
@@ -119,6 +128,22 @@ int main(int argc, char** argv) {
         if (max_dmabuf <= 0 && max_rss_mb <= 0) return;
         while (true) {
             std::this_thread::sleep_for(std::chrono::seconds(30));
+            // A hung VPU is unrecoverable in-process: decoders keep failing with
+            // "Failed to open codec", every task retries, dmabuf climbs and the
+            // box sits in a reconnect loop.  Recycle as soon as any task reports
+            // it (this is what the 2026-12-05 09:59 incident needed).
+            if (vpu_hung_flag().exchange(false)) {
+                log_warn("VPU hung reported by a decoder; recycling process to "
+                         "free VPU channels");
+                std::thread([&manager]() {
+                    try {
+                        manager.stop_all();
+                    } catch (...) {
+                    }
+                    std::this_thread::sleep_for(std::chrono::seconds(3));
+                    _exit(1);
+                }).detach();
+            }
             int dmabuf = 0;
             try {
                 for (auto& e : std::filesystem::directory_iterator("/proc/self/fd")) {
@@ -146,20 +171,96 @@ int main(int argc, char** argv) {
                          " rss_mb=" + std::to_string(rss_mb));
             const bool over_dmabuf = max_dmabuf > 0 && dmabuf > max_dmabuf;
             const bool over_rss = max_rss_mb > 0 && rss_mb > max_rss_mb;
-            if (over_dmabuf || over_rss) {
-                log_warn("resource watchdog: dmabuf=" + std::to_string(dmabuf) +
-                         " rss_mb=" + std::to_string(rss_mb) +
-                         " over limit, stopping tasks then restarting process");
-                // Stop tasks first so every decoder is closed (RTSP TEARDOWN)
-                // and the upstream ISC session table is released.  Jumping
-                // straight to _exit left stale ISC sessions that made every
-                // channel answer 500 until they expired.
+            // 2026-12-01: 36 decoders now keep ~950-1000 dmabuf fds in steady
+            // state (all streams actually decoding after the preview fix), which
+            // sat right on the old hard limit of 1000.  Restarting the process on
+            // a healthy box disconnects every channel - the exact "everything
+            // reconnects" symptom users report - so only restart when the fd
+            // count is far above the baseline (hard limit = 1.5x) or when tasks
+            // are actually starving.  Below the hard limit the watchdog only
+            // warns, which keeps the "BM heap exhausted -> black channels"
+            // protection without periodic self-inflicted reconnects.
+            const int hard_dmabuf = max_dmabuf > 0 ? max_dmabuf * 3 / 2 : 0;
+            const bool dmabuf_hard = hard_dmabuf > 0 && dmabuf > hard_dmabuf;
+            bool starving = false;
+            if (over_dmabuf && !dmabuf_hard) {
                 try {
-                    manager.stop_all();
+                    starving = manager.starved_count(60) >= 3;
                 } catch (...) {
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-                ::_exit(0);
+            }
+            // 2026-12-02: dmabuf settles around 950~1000 within ~10 min of every
+            // start (36 decoders + pooled preview frames), then creeps up with
+            // decoder churn (~27/h overnight, faster while a merge wall is
+            // watched) and never comes back down.  Recycle the process before it
+            // walks into the danger zone, but only when nobody is watching: a
+            // viewer-free restart is invisible and docker brings the process
+            // back in a few seconds.  The threshold has to sit well above the
+            // startup plateau (0.9 x hard = 1350) or the box would restart in a
+            // loop right after every start.
+            const int recycle_dmabuf = std::getenv("AIDETECT_RECYCLE_DMABUF")
+                                           ? std::atoi(std::getenv("AIDETECT_RECYCLE_DMABUF"))
+                                           : (hard_dmabuf > 0 ? hard_dmabuf * 9 / 10 : 0);
+            const bool dmabuf_recycle =
+                recycle_dmabuf > max_dmabuf && dmabuf > recycle_dmabuf;
+            if (dmabuf_recycle && !dmabuf_hard && !starving) {
+                if (hub.viewer_count() == 0) {
+                    log_warn("resource: dmabuf=" + std::to_string(dmabuf) +
+                             " above recycle threshold " +
+                             std::to_string(recycle_dmabuf) +
+                             " with no viewers; recycling process");
+                    std::thread([&manager]() {
+                        try {
+                            manager.stop_all();
+                        } catch (...) {
+                        }
+                    }).detach();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+                    ::_exit(1);
+                }
+                static int64_t last_soft_log = 0;
+                const int64_t nowms = now_ms();
+                if (nowms - last_soft_log > 300000) {
+                    last_soft_log = nowms;
+                    log_warn("resource: dmabuf=" + std::to_string(dmabuf) +
+                             " above recycle threshold " +
+                             std::to_string(recycle_dmabuf) +
+                             " but viewers are active; waiting for idle");
+                }
+            } else if (over_dmabuf && !dmabuf_hard && !starving) {
+                static int64_t last_soft_log2 = 0;
+                const int64_t nowms = now_ms();
+                if (nowms - last_soft_log2 > 900000) {
+                    last_soft_log2 = nowms;
+                    log_info("resource: dmabuf=" + std::to_string(dmabuf) +
+                             " (soft " + std::to_string(max_dmabuf) +
+                             ", recycle " + std::to_string(recycle_dmabuf) +
+                             ", hard " + std::to_string(hard_dmabuf) + ")");
+                }
+            }
+            if (over_rss || dmabuf_hard || (over_dmabuf && starving)) {
+                log_warn("resource watchdog: dmabuf=" + std::to_string(dmabuf) +
+                         " rss_mb=" + std::to_string(rss_mb) +
+                         " (stalled=" + std::to_string(starving ? 1 : 0) +
+                         "), restarting process");
+                // 2026-12-02: the old path called manager.stop_all() inline.
+                // With decoders stuck in the VPU driver that call blocked
+                // forever, :: _exit(0) never ran, every task had already been
+                // stopped and the process kept the 9000 socket open: all
+                // channels black until someone restarted the container by
+                // hand.  Ask for the graceful stop (RTSP TEARDOWN / ISC session
+                // release) on a helper thread, wait a short grace, then exit
+                // non-zero so `--restart unless-stopped` brings us back in
+                // seconds.  The watchdog must never block on task teardown.
+                std::thread([&manager]() {
+                    try {
+                        manager.stop_all();
+                    } catch (...) {
+                    }
+                }).detach();
+                std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+                log_warn("resource watchdog: hard exit (container restart)");
+                ::_exit(1);
             }
         }
     }).detach();

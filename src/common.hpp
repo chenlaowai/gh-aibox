@@ -859,3 +859,15 @@ inline std::string http_post_raw(const std::string& host, const std::string& por
 }
 
 }  // namespace aidetect
+
+namespace aidetect {
+// Set when libsail reports "VPU is hung. VPU requires a reset!".  A hung VPU
+// never recovers inside the process: every later decoder open fails with
+// "Failed to open codec", tasks retry forever, dmabuf climbs and the box ends
+// up in a recycle loop.  Only a fresh process (bm_dev re-init) clears it, so
+// the resource watchdog recycles as soon as this flag is raised.
+inline std::atomic<bool>& vpu_hung_flag() {
+    static std::atomic<bool> f{false};
+    return f;
+}
+}  // namespace aidetect

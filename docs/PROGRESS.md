@@ -1,11 +1,250 @@
 <!-- pm:meta
-iteration: 85
-updated: 2026-12-01
+iteration: 90
+updated: 2026-12-05
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 90 — 2026-12-05 — 早间 RTSP/MP4 全部"重连"事故：VPU 硬件卡死 + MP4 4K 满帧解码 → 限速/自动回收/看门狗退避
+
+- **现象**：12-05 10:00 左右实时预览里 RTSP 与 MP4 测试通道全部显示"正在连接/重连"；
+  `/task/list` **36 路全部 connecting、0 帧**；容器 `restarts=16`（08:56、09:59 两次因
+  dmabuf 1350 回收）。dmabuf 从 635 涨到 1366 只用 50 分钟（+14/min）。
+- **根因（三层）**：
+  1. **VPU 硬件/驱动层卡死**：日志 `task exception: VPU is hung. VPU requires a reset!` 45 次，
+     dmesg `core:0 inst:0/1: VPU seqinit interrupt wait timeout`；进程重启清不掉，
+     **只有整机重启**才能恢复（重启后 36 路立刻恢复 33 ok）。
+  2. **MP4 测试墙是 VPU 的主要负载**：7 路 4K + 11 路 2.5K、25fps ≈ **2.5 Gpix/s**，
+     约为 VPU 预算的 2 倍；叠加 8 路 2.5K RTSP（0.74G）+ ISC，长时间满载 → VPU 卡死。
+  3. **卡死后进入重试风暴**：`decoder open: Failed to open codec` 7 分钟 1102 次、
+     `frame watchdog` 重启网关 816 次；每次重开 decoder/网关都漏 dmabuf → 50 分钟回收一次
+     → 全通道重连（用户看到的现象）。ISC 上游同时被我们高频重试打出 500。
+  4. **附带的运维缺陷**：`nginx` 容器没有 restart policy，整机重启后容器消失（Web 80 端口没了），
+     aidetect 因此 `task reconcile: http -1`、一个任务都起不来。
+- **修复**：
+  1. `AIDETECT_FILE_MAX_FPS=5`（代码默认也从 0 改为 **10**）：MP4 测试通道按 5fps 解码
+     （检测 ~3Hz，足够），实测 MP4 任务 **50 帧/10s = 5fps**，4K 墙的 VPU 负载降到约 1/5。
+  2. **VPU 卡死自动回收**：`common.hpp` 新增 `vpu_hung_flag()`，Task 捕获到
+     "VPU is hung" 置位；`main.cpp` 资源看门狗每 30s 检查该标志，置位即
+     `stop_all()` + `_exit(1)`，由 docker 拉起（不再让 36 路无限重试）。
+  3. **frame watchdog 退避**：网关重启间隔 60s → 120s → 240s → 480s（上限 600s），
+     一旦收到帧立即重置为 60s；死通道不再每分钟重建一次 decoder/gateway（dmabuf 转速从
+     +14/min 降到 ~+0.6/min）。
+  4. 整机重启清 VPU；重建 `nginx` 容器并加 `--restart unless-stopped`
+     （挂载 `/data/transtation/nginx/{nginx.conf,conf.d,project,certificate,log}`）。
+- **验证（v1.4.21，11:00~11:10）**：
+  - `/task/list`：**32 ok / 4 connecting**（4 路是 ISC 上游 500，外部问题），
+    mp4 18 ok、rtsp 8 ok、isc 10（6 ok / 4 connecting）。
+  - `VPU is hung` 0 次、`Failed to open codec` 0 次；dmabuf **936 → 938 → 942**（≈持平，
+    11:02 资源日志 dmabuf=938 rss=848MB）。
+  - MP4 每路 5fps（限速生效），RTSP 25fps 正常；合流预览 9.4fps / 436KB；Web 200。
+  - 环境确认：`AIDETECT_JPEG_QUALITY=70`、`AIDETECT_FILE_MAX_FPS=5`、镜像 `aidetect:v1.4.21`。
+- **遗留**：① VPU 一旦硬件卡死仍只能靠整机重启（现在能第一时间发现并回收进程，但复位不了硬件）；
+  ② 4 路 ISC `upstream no video`（ISC 服务端 500）属外部；③ 若后续要长时间满负荷跑 4K 墙，
+  建议直接裁掉部分测试通道或换 1080p 素材。
+### 迭代 89 — 2026-12-04 — RTSP 改走网关+包环（告警视频前置5s/时间轴归零）+ 录制时长/回溯比例做成参数 + JPEG 质量 70
+
+- **需求**：① 执行方案一：8 路 RTSP 也走"ffmpeg 网关 + 时间戳包环"，让告警视频有 pre-roll、
+  图片居中、PTS 归零，不再依赖会 SIGABRT 的 `--dump-only`；② 预览 JPEG 显式质量改 70；
+  ③ "视频录制时长"和"录制视频回溯比例"跟生产一样放到参数设置页可配置（默认 10s / 0.5）。
+- **实现**：
+  1. **RTSP 走网关**（`src/task.hpp`）：新增 `use_gateway_ = !file_source_ && (isc:// 或 rtsp://)`，
+     原来两处 `direct_decode_enabled() && !isc_source` 改为 `&& !use_gateway_`。RTSP 从此由
+     `start_gateway()` 建一条 `ffmpeg -c copy` 上游，fan-out 两路本地 MPEG-TS：解码器一路 +
+     告警包环一路；本地 MP4 仍直连解码（不告警），ISC 不变。
+  2. **录制窗口参数化**：`Task::set_recording_params(duration, ratio)`：
+     `pre = round(duration*ratio)`、`post = duration-pre`，写入 `pre_alarm_seconds_/post_alarm_seconds_`
+     （原子量）；`start_recorder()/clip_recorder()/save_alarm()` 全部改用这两个值（原来硬编码 5）。
+  3. **包环余量修正**：`AlarmRingRecorder` 的保留时长是 `pre + margin`。原来 margin 固定 5，
+     当 ratio=0.3（pre=3/post=7）时等待 post 窗口期间 pre-roll 被裁掉 → 片段只有 8s。
+     改为 `margin = post + 2`（keep = duration + 2s），窗口才完整。
+  4. **参数入口**：复用现成的"参数配置"页（通用 `tb_param_config` 表格，无需改前端）。
+     - 新增行：`VideoRecordPrefix` = 0.500000「录制视频回溯比例」（0~1，默认 0.5）；
+     - 原 `AlarmVideoDurationSeconds` 改名为「视频录制时长（秒）」，备注 5~30；
+     - `TaskManager::refresh_recording_params()` 每 30s 调
+       `GET /aibox/api/ParamConfig/GetParamConfigPage`，读这两个 code，变化时热应用到所有在跑任务
+       （`set_recording_params`，必要时重建包环）；新建任务启动时也套用。
+  5. **JPEG 质量 70**：`src/jpeg_hw.hpp` 默认 75→70，部署 env `AIDETECT_JPEG_QUALITY=70`。
+- **验证（v1.4.19，14:15~14:32）**：
+  - RTSP 8 路全部 `gateway pid=... udp 22xxx/22xxx` + `alarm packet ring started pre=5 post=5 keep=12s`；
+    ffmpeg 网关从 10 个增到 18 个；36 running（32 ok / 4 connecting，仍是 ISC 上游）。
+  - **RTSP 告警片段**（第五排 5109cfc1，`/debug/trigger_alarm`）：
+    `packet ring clip frames=250 duration_ms=9960 keyframe=0`；
+    ffprobe **start_time=0.000000 / duration=9.96s / 250 帧 / 2560x1440**（修复前是 6s、start_time≈70036s）；
+    第 5 秒帧 OSD **14:30:35** vs 告警图 OSD **14:30:36** → 图片正好在片段中间（±1s）。
+  - **回溯比例生效**：通过参数 API 把 `VideoRecordPrefix` 改成 0.3 → 30s 内全部任务日志
+    `recording window: duration=10s ratio=0.300000 pre=3 post=7`；触发告警后片段仍是 9.96s，
+    第 3 秒帧 OSD **14:28:52** vs 告警图 **14:28:55** → 图片在 3s 处（比例正确）。
+    改回 0.5 → 日志 `pre=5 post=5`，第 5 秒帧与告警图同秒。
+  - **参数页**：`GET /aibox/api/ParamConfig/GetParamConfigPage` 返回
+    `视频录制时长（秒）=10`、`录制视频回溯比例=0.5`，`is_show=1`（页面直接可见）。
+  - **JPEG q70**：合流单帧 690KB(q95)→529KB(q75)→**484KB(q70)**，合流 4.0~4.7fps；
+    无 `alarm video failed`、无 `jpeg truncated`，`/health` 1.4ms。
+- **部署**：`aidetect:v1.4.18`（功能全量）→ **`v1.4.19`（包环余量修正，最终）**；
+  DB 改动已备份 `data.db.bak_20261204`（新增 VideoRecordPrefix、改名时长行）。
+- **遗留**：① RTSP 走网关后每路多一个 ffmpeg（-c copy），CPU 约 +3~5%/路；
+  ② 参数改动会重建包环（当刻正在生成片段的任务延后到下一段生效）；
+  ③ 时长范围按生产的 5~30s 限制；④ 5 路 ISC 上游 500 属外部问题。
+### 迭代 88 — 2026-12-03 — 整个 Web 端卡死：aibox-api 容器日志被告警上报刷到 34.4GB，日志写入阻塞拖死 API
+
+- **现象**：用户反馈"整个 Web 端都卡死"。现场（18:02）：
+  - nginx 页面 200（2.9ms），但 **`/aibox/api/*` 全部超时**，`127.0.0.1:1001` 4s 无响应；
+  - `aibox-api` 容器 Up 30h、`RestartCount=0`，dotnet 进程 25 线程、无 D 状态；
+  - **该容器 json 日志 = 34,377,968,781 B（34.4GB）**，`/data` 用满 89%（仅 11G 空余）；
+  - 日志内容 100% 是 `AlarmReportingWorker` 的
+    `System.InvalidOperationException: An invalid request URI was provided...`。
+- **根因链**：
+  1. `tb_task.report_address` 里存的是**纯数字**（'1','2',...,'18'，87 个任务）而不是 URL——
+     这是任务编辑时把下拉索引存进去的历史脏数据；告警从任务继承该地址
+     （`AlarmService: ReportAddress = taskInfo.ReportAddress`），共 **9,670 条告警**带这种地址；
+  2. `AlarmReportingWorker` 每 5s 取 10 条 Pending/Failed 告警 `PostAsync("1")` →
+     `HttpClient` 立即抛"invalid request URI"→ 记失败 → 600s 后重试，**永远循环**；
+  3. 每条异常打印 ~6 行堆栈，docker json-file 同步写盘；磁盘到 89% 后写入变慢，
+     .NET 控制台 logger 的写锁被占住 → **所有打日志的请求都卡住** → 整个 Web API 假死。
+- **恢复**：停 aibox-api → 删除 34.4GB 日志（`/data` 89%→56%）→ 用原配置**重建容器并加
+  `--log-opt max-size=50m --log-opt max-file=3`**（原容器没有任何日志轮转）→ 启动。
+- **根因修复（DB，已备份）**：`data.db.bak_20261203` / `.bak_20261203b` 后，
+  把 `tb_task.report_address`（87 条）与 `tb_alarm.report_address`（全部）中**非绝对
+  URL** 的地址清空（含无法解析的 `http://shangbao1.com`）→ 上报 worker 不再有可上报项，
+  **日志增长从 ~475KB/20s 降到 0 B/20s**。
+- **顺带清理**：删除已不存在容器的孤儿日志目录 **~10GB**（6752MB + 2954MB + …），
+  `/data` 最终 **45G 已用 / 53G 可用（46%）**。
+- **验证（18:10~18:20）**：
+  - 页面 `http://127.0.0.1/` **200 / 2.3ms**；
+  - `POST /aibox/api/Auth/Login` **200 / 325ms**（返回"滑块校验失败"，说明认证/DB 链路正常）；
+  - `GET /aibox/api/Task/GetTaskPage` 无 token **401 / 7ms**，带 token **200 且返回
+    `totalCount=55` 的任务列表**；
+  - 三个容器 Up（aibox-api 新容器、aidetect、nginx），API 日志 20s 增长 **0 字节**；
+  - 前端页面视觉验证（无头 Chrome）：登录页 **850ms 完整渲染**、标题正常
+    （`docs/assets/web_login_ok_20261203.png`）；
+  - aibox-api / aidetect 均已配日志轮转（50MB×3 / 100MB×3）。
+- **说明**：`aidetect` 今天 15:59 触发过一次**空闲期回收**（dmabuf 1351 > 1350、无观看者），
+  属设计的自愈行为，不是崩溃；`RestartCount=5` 是历次回收/重启累计。
+- **遗留**：① 上报地址清空后，本机不会再把告警上报到外部服务器（本机也没有可达的上报服务，
+  `shangbao1.com` 本就解析不了）；将来接真实上报服务时，要在任务里填**完整 URL**，
+  不要再存数字索引；② 容器日志轮转目前只加在 aidetect / aibox-api，其他厂商容器
+  （nginx 等）日志很小，暂不处理；③ 磁盘 46%，建议后续加个宿主清理策略。
+### 迭代 87 — 2026-12-02 — MP4 通道再次黑屏的根因：dmabuf 涨到硬阈值后看门狗 stop_all 卡死；看门狗/回收/跟踪/JPEG 质量加固（v1.4.17）
+
+- **现象**：用户反馈"测试通道的 MP4 视频又断连黑屏"。现场（19:00）：
+  `docker ps` 显示容器 Up，但 `/task/list` 超时、`/health` 从 1ms 变 5s 超时、
+  进程有 **2 个 D 状态线程**、dmabuf **2760**、日志最后一行是
+  `18:04:48 resource watchdog: dmabuf=1505 ... stopping tasks then restarting process`
+  → **看门狗的 `stop_all()` 卡在 VPU 驱动里**，`_exit` 永远没执行，任务已全部停掉、
+  9000 端口还在 LISTEN：所有通道黑屏，直到手动重启容器（19:04 恢复，18 路 MP4 全 ok）。
+- **dmabuf 增长实测**：重启后 425 → 10 分钟内 ~995（启动期解码器/预览缓冲）→ 次日
+  18:00 涨到 1475（约 **27/h**，有人看合流时更快），18:04 越过硬阈值 1500。
+  09:00~12:00 日志里 `file loop reopen failed` 每小时 106~845 次——**MP4 解码器重开
+  失败**就是"MP4 黑屏"的直接证据（BM 资源被吃紧后重开失败 → 推"视频源打开失败"卡片）。
+- **修复**：
+  1. **看门狗绝不能再卡死**（`src/main.cpp`）：`stop_all()` 放到 detach 线程，最多等
+     3s，然后 **`_exit(1)` 硬退出**让 `--restart unless-stopped` 秒级拉起；不再让
+     看门狗自己阻塞在任务清理上。
+  2. **空闲期主动回收**：新增 `AIDETECT_RECYCLE_DMABUF`（默认 0.9×硬阈值 = 1350）；
+     dmabuf 超过它且**没有预览订阅者**时主动重启进程（无人观看 → 用户无感），
+     避免在工作时段撞到 1500 硬阈值。启动平台期约 995，所以阈值必须高于 1350。
+  3. **合流墙不再跑 LK 跟踪**（`src/task.hpp`）：只有单通道观看者才做逐帧跟踪；
+     640x360 瓦片上看不出差别，而跟踪每任务每 tick 要 2 次 VPP + 2 次 LK
+     （实测 `track_ms` 27~51ms），和 36 路解码抢同一套硬件。
+  4. **JPEG 质量显式 75**（`src/jpeg_hw.hpp`）：`sail::Bmcv::imencode` 固定用 libjpeg
+     默认 95；改成 `cv::bmcv::toMAT` + `cv::imencode(params={QUALITY,75})`，
+     合流帧 690KB→**529KB（-23%）**，编码时间也下降。`AIDETECT_JPEG_QUALITY` 现在真正生效。
+  5. **日志治理**：容器加 `--log-opt max-size=100m --log-opt max-file=3`（旧容器 20h
+     写了 **1.27GB** json 日志，/data 已到 89%）。
+- **硬件 JPEG 二次尝试（失败，已回滚）**：按生产方式做了**单线程 JPU worker**
+  （`HwJpegWorker`，一个 handle/一条线程串行编码，2.5s 超时自动禁用），
+  `AIDETECT_HW_JPEG=1` 开启后：合流反而 1.44fps、健康检查 5s 超时、日志出现
+  `HwJpegWorker::loop` 段错误回溯（我自己的输出 buffer 生命周期 bug），
+  同时 **JPU 驱动再次楔死**（dmesg `No such IOCTL` / `jpuinfo`），`docker rm -f` 挂起 →
+  **systrq-b 重启**。结论：sail/libbmcv 的 JPU 编码在这台盒子上两次楔死驱动，
+  默认关闭（env 门控），不要再开；生产用的是 `board::create_jpeg_encode`
+  （libboard_sdk 独立 encoder 实例），不是同一条路径（ADR-110）。
+- **部署踩坑（KI-058 更新）**：容器内有 D 状态线程时 `docker rm -f` 会挂起，
+  之后 `docker run` 报 name conflict，服务一直不可用。安全部署顺序应为：
+  ① 先通过 API 逐任务 `/task/stop` → ② 等 8~10s（解码器关闭、无驱动 ioctl）→
+  ③ `docker rm -f` → ④ `docker run`；直接 rm -f 在满载时约 1/3 概率卡死。
+- **验证（v1.4.17，19:56~20:05）**：
+  - `/task/list`：36 running（**31 ok / 5 connecting**），**18 路 MP4 全 ok、8 路 RTSP 全 ok**，
+    5 路 ISC 是上游 `upstream no video`（与本次修复无关，时好时坏）。
+  - 合流 `all_4`：暖机后 **4.7~9fps**（5.5 分钟连续观看 1543 帧 = 4.68fps，末段 8~9fps），
+    `statusCards` 累计 **0**（无黑底状态帧）、单帧 511~537KB，
+    9 格全部真画面（截图 `docs/assets/preview_merge_20261202.jpg`），
+    合流帧 529KB（q75）。
+  - `/health` 1.3ms、`RestartCount=0`、dmesg 无驱动错误、`/data` 88%（释放 1.27GB）。
+- **遗留**：① dmabuf 仍会缓慢增长（~27/h），现在靠"空闲期回收"兜底，没找到确切泄漏点
+  （已排除：瓦片直拷、池化预览缓冲、JPEG 编码路径；下一步用 `dma_buf/bufinfo` 按尺寸
+  统计 + 逐特性开关定位）；② 合流 4.5fps 的上限仍是解码容量（KI-057）：
+  7 路 4K + 11 路 2.5K ≈ 2 倍 VPU 预算，生产是 22 路 704x576；
+  ③ 5 路 ISC 上游 500 属外部问题。
+### 迭代 86 — 2026-12-01 — 实时预览「反复断开重连/极卡」根因修复：合流瓦片设备直拷 + 状态卡片策略（v1.4.13）
+
+- **现象（用户截图 + 现场）**：实时预览很多通道显示几秒就变成黑底「监控视频流状态 /
+  监控视频流已恢复」，MP4 测试通道同样反复；画面本身极卡（合流约 1fps）。
+- **现场取证（只读，21:38~22:05）**：
+  - `/task/list` 36 路全部 running、MP4 帧龄 2~206ms；4 路 ISC 是上游 500（非本服务）。
+  - 新增 `/task/list` 计数器（`frames/statusCards/tileRenders/singleRenders/tileMs/
+    singleMs/trackMs/gapMs`）+ `agg` 每 5s 打点（`fps/wait_ms/compose_ms/enc_ms/jpeg_kb`）
+    + 帧间隔 >2s 告警（均受 `AIDETECT_PROFILE` 控制）。
+  - 合流 `all_4`：**1.0~1.1fps**；单通道 2560x1440：**2.4fps**；
+    **`tileMs=3000~4700ms`**（640x360 瓦片渲染），`agg enc_ms=85~159`、
+    `compose_ms=300~1294`，单通道 `render_ms=130~350`。
+- **根因链**：
+  1. 每块合流瓦片先 JPEG 编码，合流线程再把 9 张 JPEG 解码、拼图、再编码 →
+     一帧合流 **18 次 JPEG 往返**；
+  2. `sail::Bmcv::imencode` **不是硬件编码**：`cv::bmcv::toMAT`（整帧 device→CPU
+     拷贝）+ `cv::imencode`（CPU libjpeg）。实测 1080p 空闲 25ms、36 路解码时
+     110~150ms；640x360 也要 100ms+；
+  3. 这些调用都在全局 `jpeg_hw_mutex` 上串行，合流线程长时间持锁 → 任务侧瓦片
+     编码排队 3~4.7s → 合流被拖到 1fps；
+  4. 负载下解码线程出现 2~10s 帧间隔，而状态机 **3s 无帧就画黑底状态帧**、恢复时
+     再画一张「已恢复」黑帧 → 就是用户看到的「没几秒就断开重连」。
+- **修复**：
+  1. **合流瓦片改设备内直拷**（对齐生产 `MergeInstance::onChannelImageArrived`）：
+     `Task::render_tile_bm()` 产出 640x360 BGR 瓦片，`Aggregator::update_frame()`
+     直接 `image_copy_to` 进合流画布，合流线程每帧只做 **1 次** JPEG 编码；
+     状态卡片仍走 JPEG（罕见，按指针变化只解码一次）。新增
+     `Task::set_tile_frame_cb()` 由 `TaskManager::start()` 接线。
+  2. **状态卡片策略**：`AIDETECT_STREAM_STALE_MS`（默认 **10s**，原 3s）；
+     恢复时不再画「已恢复」黑帧（只清状态文本，避免"已恢复 已断开 3s"叠加）；
+     无人观看时不生成状态帧（对齐生产 `MJpegInstance::anyWatcher()`）。
+  3. 单通道渲染去掉**重复缩放**（`maybe_preview` 已缩到 `preview_target`），
+     缩放/BGR 缓冲池化（原来每帧新建 2 个 BMImage）。
+  4. MP4/多解码重连路径不再推「已恢复」状态帧。
+  5. **资源看门狗改为自适应**（v1.4.13）：36 路全部真解码后 dmabuf fd 稳态就有
+     950~1000（旧默认硬阈值正好 1000），旧的「超 1000 就重启进程」会在健康状态下
+     周期性把全部通道断开重连——正是用户说的"任务一直在卡死重启"。现在超过软阈值
+     只在 ≥3 路任务真的 60s 无帧时才重启，超过硬阈值（1.5× = 1500）才无条件重启。
+- **失败尝试（已回滚，留档）**：用 `bmcv_image_jpeg_enc`（硬件 JPU）替代 CPU 编码。
+  空闲 1080p 18ms（CPU 25ms），但多线程并发调用后 **JPU 驱动楔死**：进程变僵尸、
+  9000 LISTEN 无 accept、`docker rm -f` 挂起、dmesg `can't get lock`，只能
+  `sysrq-b` 重启。已全部回退；`tools/jpeg_probe.cpp` 保留为测量工具、
+  `src/jpeg_hw.hpp` 删除。详见 ADR-106。
+- **验证（v1.4.12，22:57~23:05）**：
+  - 合流 `all_4`：**7.2fps**（峰值 9，`enc_ms` 41~105），9 格全部真画面
+    （`docs/assets/preview_merge_fixed_20261201.jpg`）。
+  - 单通道 测试_1（2560x1440）：**6.9fps**，`render_ms` 21~67ms；2.5K 底部彩条
+    消失（`docs/assets/preview_single_2560_fixed_20261201.jpg`）。
+  - 单通道 真实 RTSP 相机 数智技术中心_通道（2560x1440→1280x720）：**5.73fps**，
+    JPEG 145~153KB，ROI 绿线与任务条正常（`docs/assets/preview_single_rtsp_fixed_20261201.jpg`）。
+  - `/task/list` 36 running；状态卡片只在真断流（ISC 上游 500）出现；
+    `decode gap` 只剩 ISC 重连通道 2.1~2.4s。
+  - CPU 5.1 核 / 8（观看合流时），load 1m 14.6（大量设备等待，不是 CPU 打满）。
+  - 最终部署（v1.4.13，去掉 `AIDETECT_PROFILE`）复验：36 running（**33 ok / 3 connecting**，
+    18 MP4 全 ok、8 RTSP 全 ok、ISC 7/10；3 路是上游 `upstream no video`），
+    `statusCards` 累计 **0**（容器启动后一张黑底状态帧都没发过），`tileRenders=461`。
+  - **10 分钟长跑**（`all_4` 订阅不中断）：3295 帧 / 600s = **5.49fps 稳定**，每秒 3~10 帧，
+    无一张黑底状态帧（最小帧 673KB 全是真画面），`RestartCount=0`、RSS **655MB**
+    （修复前 1.43GB）、dmesg 无驱动错误；dmabuf 968~1001 在软阈值附近波动但**没有重启**。
+- **环境说明**：修复前后盒子上还跑着 `aibox-model-web`（2~3 个 ffmpeg 吃 ~1.7 核）；
+  v1.4.12 的测量在重启后（该参考服务不自启）取得，所以 1.0→2.9fps 可归因于瓦片直拷，
+  2.9→7.2fps 还包含环境改善。容量上限与建议见 KI-057。
+- **部署**：`aidetect:v1.4.10`（瓦片直拷）→ `v1.4.11`（HW JPEG，楔死后回滚）→
+  **`aidetect:v1.4.13`（最终）**；源码已同步回工作区（`src/task.hpp`、`src/server.hpp`、
+  `src/main.cpp`、`CMakeLists.txt`、`tools/jpeg_probe.cpp`）。
+- **遗留**：① KI-057：36 路里 7 路 4K + 11 路 2.5K ≈ 2 倍 VPU 解码预算（生产用子码流、
+  22 路 704x576）；② 合流 7fps 仍低于生产 8.7~9.2fps；③ 2.5K/4K 偶发底部彩条
+  （本次 106 帧样本 0 次，尚未复现）。
 ### 迭代 85 — 2026-12-01 — 任务算法配置界面重构为 aibox-model-web 风格（人员底座 + 一算法一专栏 + 滑杆/输入）
 
 - **需求**：把「任务管理 → 编辑任务」的算法配置改成 test/aibox-model-web 的布局：顶部固定

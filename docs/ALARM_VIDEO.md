@@ -135,3 +135,46 @@ VideoRecordLimitMB (default 20 MB)
 | 结论 | ISC 告警视频同样居中 |
 
 证据：`docs/assets/isc_alarm_image.jpg`、`isc_alarm_mid.jpg`。
+## 7. 2026-12-04：RTSP 也走网关+包环；录制时长/回溯比例参数化（v1.4.19）
+
+### 7.1 问题（实测）
+
+- 11,089 条告警里 1,916 条（17%）没有视频；12-04 当天 91 条里 54 条没有（59%）；
+  **没有视频的全部是 8 路 RTSP**，有视频的全部是 ISC。
+- 日志直接证据：`alarm video failed rc=134`（134 = 128+6 = SIGABRT），即 `--dump-only`
+  子进程崩溃；RTSP 直连解码没有本地包环，只能靠这个子进程兜底。
+- 侥幸成功的 RTSP 片段：`start_time≈70036.584s`（相机绝对 PTS 未归零，播放器显示
+  `0:06 / 9:25:24`）、时长 6.04s、只有后置：告警图 OSD 08:01:13，片段 08:01:14→08:01:20。
+
+### 7.2 修复
+
+1. `Task::use_gateway_ = !file_source_ && (isc:// 或 rtsp://)`：**RTSP 与 ISC 一样走
+   `start_gateway()`**（一条 `ffmpeg -c copy` 上游 → 解码 UDP + 包环 UDP），本地 MP4 仍直连。
+2. `Task::set_recording_params(duration, ratio)`：`pre=round(duration*ratio)`、`post=duration-pre`；
+   `start_recorder/clip_recorder/save_alarm` 全部改用这两个值。
+3. **包环保留时长 = pre + post + 2s**（margin=post+2）。原来 margin 固定 5s：
+   ratio=0.3（pre3/post7）时，写片段前要等 7s 的 post，期间 3s 的 pre-roll 被挤出环，
+   片段只有 8s——已修正。
+4. 参数入口（与生产 `VideoRecordSec`/`VideoRecordPrefix` 对齐，走现成"参数配置"页）：
+   - `AlarmVideoDurationSeconds` → 显示名「视频录制时长（秒）」，5~30，默认 10；
+   - 新增 `VideoRecordPrefix` →「录制视频回溯比例」，0~1，默认 0.5；
+   - aidetect 每 30s 调 `GetParamConfigPage` 热更新所有任务。
+
+### 7.3 验证（v1.4.19）
+
+| 项 | 结果 |
+|---|---|
+| RTSP 片段（第五排，ratio 0.5） | `start_time=0` / **9.96s** / 250 帧 / 2560×1440 |
+| 图片位置 | 片段第 5 秒帧 OSD 14:30:35 vs 告警图 14:30:36 → **正中（±1s）** |
+| ratio=0.3（参数 API 热改） | 30s 内日志 `pre=3 post=7`；片段仍 9.96s，第 3 秒帧 OSD 14:28:52 vs 图 14:28:55 |
+| ratio 改回 0.5 | 日志 `pre=5 post=5`，第 5 秒帧与图同秒 |
+| 失败兜底 | 已不再出现 `alarm video failed rc=134`；`--dump-only` 仅极端兜底 |
+| 参数页 | `GetParamConfigPage` 返回「视频录制时长（秒）=10」「录制视频回溯比例=0.5」 |
+
+### 7.4 代价与边界
+
+- 每路 RTSP 多一个 `-c copy` ffmpeg（网关 10→18，CPU +3~5%/路）；解码从本地 UDP 读。
+- 参数改动会重建包环；正在生成片段的那一段仍用旧窗口。
+- 生产对照：`EnableVideoRecord=1 / VideoRecordSec=10 / VideoRecordPrefix=0.5 /
+  VideoRecordLimitMB=20`；其告警视频实测 `start_time=0 / 10.24s / 256帧`（704×576）、
+  `2560×1440 / 12.2s / 305帧`，今日 4 图 4 视频 1:1。

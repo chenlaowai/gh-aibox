@@ -174,6 +174,15 @@ public:
         auto it = subs_.find(id);
         return it != subs_.end() && it->second > 0;
     }
+    // Total number of live preview subscriptions (single channels + merge
+    // walls).  The resource watchdog uses it to recycle the process only when
+    // nobody is watching, so a maintenance restart is invisible.
+    int viewer_count() {
+        std::lock_guard<std::mutex> lk(sub_m_);
+        int n = 0;
+        for (auto& kv : subs_) n += kv.second;
+        return n;
+    }
     void publish(const std::string& task_id, const std::vector<unsigned char>& jpeg) {
         Json header = {{"taskId", task_id},
                        {"imageType", "jpeg"},
@@ -225,6 +234,9 @@ public:
             return;
         }
         for (int g = 0; g < 4; ++g) {
+            // Until a task copies a tile or pushes a status card, the slot
+            // shows the production "任务未配置" placeholder.
+            groups_[g].is_empty.fill(true);
             groups_[g].thread = std::thread([this, g] { loop(g); });
             groups_[g].send_thread = std::thread([this, g] { send_loop(g); });
         }
@@ -240,33 +252,83 @@ public:
             if (g.send_thread.joinable()) g.send_thread.join();
         }
     }
+    // ---- status card (rare path) -------------------------------------------
+    // The reconnect card is still rendered on the CPU (FreeType text +
+    // cv::imencode) and arrives as JPEG: it is a once-per-second event for a
+    // dead channel, not a per-frame path.  The composer decodes it once per
+    // change and keeps showing it until that channel produces a live tile.
     void update(int group, int slot, const std::vector<unsigned char>& jpeg) {
         if (group < 0 || group >= 4 || slot < 0 || slot >= 9) return;
         auto p = std::make_shared<std::vector<unsigned char>>(jpeg);
-        std::lock_guard<std::mutex> lk(groups_[group].m);
-        groups_[group].slots[slot] = p;
-        groups_[group].dirty = true;
-        groups_[group].cv.notify_one();
+        Group& g = groups_[group];
+        {
+            std::lock_guard<std::mutex> lk(g.m);
+            g.status_src[slot] = p;
+            g.is_status[slot] = true;
+            g.is_empty[slot] = false;
+            g.dirty = true;
+        }
+        g.cv.notify_one();
     }
+
+    // ---- live tile: device-to-device --------------------------------------
+    // Production MergeInstance::onChannelImageArrived copies each channel's
+    // frame into the merge canvas; only the merged canvas is JPEG encoded.
+    // Doing the same removes the per-tile JPEG encode + decode round trip.
+    // Measured 2026-12-01 with the round trip: nine watched channels produced
+    // 18 JPU operations per merged frame on the VPU/JPU that is already busy
+    // decoding 36 streams -> tile render 3.0~4.7 s, merge 1.1 fps and 3~10 s
+    // video decode gaps (i.e. the "disconnected/reconnecting" the browser
+    // showed).  One canvas copy per tile leaves exactly one JPEG encode per
+    // merged frame, which is what the production box does.
+    bool update_frame(int group, int slot, sail::BMImage& tile, sail::Bmcv& bmcv) {
+        if (group < 0 || group >= 4 || slot < 0 || slot >= 9) return false;
+        Group& g = groups_[group];
+        {
+            std::lock_guard<std::mutex> lk(g.canvas_m);
+            if (!g.canvas) return false;
+            const int x = (slot % 3) * 640;
+            const int y = (slot / 3) * 360;
+            if (bmcv.image_copy_to(tile, *g.canvas, x, y) != 0) return false;
+        }
+        {
+            std::lock_guard<std::mutex> lk(g.m);
+            g.is_status[slot] = false;
+            g.is_empty[slot] = false;
+            g.dirty = true;
+        }
+        g.cv.notify_one();
+        return true;
+    }
+
     // Drop a stopped task's last frame so slot reuse cannot show a stale
     // camera/overlay from the previous task.
     void clear(int group, int slot) {
         if (group < 0 || group >= 4 || slot < 0 || slot >= 9) return;
-        std::lock_guard<std::mutex> lk(groups_[group].m);
-        groups_[group].slots[slot].reset();
-        groups_[group].dirty = true;
-        groups_[group].cv.notify_one();
+        Group& g = groups_[group];
+        {
+            std::lock_guard<std::mutex> lk(g.m);
+            g.status_src[slot].reset();
+            g.is_status[slot] = false;
+            g.is_empty[slot] = true;
+            g.dirty = true;
+        }
+        g.cv.notify_one();
     }
 
 private:
     struct Group {
         std::mutex m;
         std::condition_variable cv;
-        std::array<std::shared_ptr<std::vector<unsigned char>>, 9> slots;
-        // Composer-thread-only cache: decoded 640x360 tile + the JPEG pointer it
-        // was decoded from. Avoids re-decoding unchanged/status tiles.
-        std::array<std::shared_ptr<std::vector<unsigned char>>, 9> cached_src;
-        std::array<std::shared_ptr<sail::BMImage>, 9> cached_img;
+        // Status-card input; the composer decodes it only when the pointer
+        // changes, so a dead channel costs one JPEG decode, not one per frame.
+        std::array<std::shared_ptr<std::vector<unsigned char>>, 9> status_src;
+        std::array<bool, 9> is_status{};
+        std::array<bool, 9> is_empty{};  // paint the "no task" placeholder
+        // Guards the device canvas: task threads copy their tile in, the
+        // composer thread encodes it.  Never held together with m.
+        std::mutex canvas_m;
+        std::unique_ptr<sail::BMImage> canvas;
         std::thread thread;
         std::thread send_thread;
         std::shared_ptr<std::vector<unsigned char>> latest;
@@ -279,21 +341,29 @@ private:
     void loop(int g) {
         sail::Handle handle(0);
         sail::Bmcv bmcv(handle);
-        cv::Mat black_cv = cv::Mat::zeros(360, 640, CV_8UC3);
-        cv::Mat no_task = cv::imread("/app/no_task.jpg");
-        if (!no_task.empty()) {
-            cv::resize(no_task, black_cv, cv::Size(640, 360));
+        cv::Mat placeholder_cv = cv::imread("/app/no_task.jpg");
+        if (placeholder_cv.empty()) {
+            placeholder_cv = cv::Mat::zeros(360, 640, CV_8UC3);
+        } else {
+            cv::resize(placeholder_cv, placeholder_cv, cv::Size(640, 360));
         }
-        // Everything the merge needs lives on the device: each tile is decoded
-        // by the JPU, copied into the BGR canvas by VPP and the 1080p canvas is
-        // encoded by the JPU. This mirrors the vendor MergeInstance + JPEG
-        // encoder design and keeps the CPU free for decoding/inference.
-        sail::BMImage black_bm = sail::Bmcv::mat_to_bm_image(black_cv);
-        sail::BMImage canvas(handle, 1080, 1920, FORMAT_BGR_PACKED,
-                             DATA_TYPE_EXT_1N_BYTE);
-        bool hw_ok = true;
+        sail::BMImage placeholder_bm =
+            sail::Bmcv::mat_to_bm_image(placeholder_cv);
+        {
+            std::lock_guard<std::mutex> lk(groups_[g].canvas_m);
+            groups_[g].canvas = std::make_unique<sail::BMImage>(
+                handle, 1080, 1920, FORMAT_BGR_PACKED, DATA_TYPE_EXT_1N_BYTE);
+        }
         bool was_active = false;
         int64_t last_compose = 0;
+        // Compose triage (2026-12-01): "wait" is how long the loop waited for a
+        // fresh tile, "compose" the copy/encode pass, "enc" the JPEG encode.
+        int64_t stat_n = 0, stat_wait = 0, stat_compose = 0, stat_enc = 0;
+        int64_t stat_t0 = now_ms();
+        int64_t last_fail_log = 0;
+
+        // Composer-only: the status JPEG we already painted for each slot.
+        std::array<std::shared_ptr<std::vector<unsigned char>>, 9> seen_status;
         while (!stop_) {
             const std::string key = "all_" + std::to_string(g + 1);
             if (!hub_.wanted(key)) {
@@ -301,7 +371,9 @@ private:
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
-            std::array<std::shared_ptr<std::vector<unsigned char>>, 9> cur;
+            const int64_t t_loop = now_ms();
+            std::array<std::shared_ptr<std::vector<unsigned char>>, 9> st;
+            std::array<bool, 9> is_status{}, is_empty{};
             {
                 std::unique_lock<std::mutex> lk(groups_[g].m);
                 if (!was_active) {
@@ -315,107 +387,70 @@ private:
                 if (stop_) break;
                 if (!groups_[g].dirty) continue;
                 groups_[g].dirty = false;
-                cur = groups_[g].slots;
+                st = groups_[g].status_src;
+                is_status = groups_[g].is_status;
+                is_empty = groups_[g].is_empty;
             }
+            const int64_t t_got = now_ms();
             int64_t now = now_ms();
             int64_t wait = 100 - (now - last_compose);
             if (wait > 0) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(wait));
                 now = now_ms();
             }
-            // Slot start is recorded after pacing, so encode time cannot make the
-            // merge run faster than 10fps (the next slot is at least 100ms away).
+            // Slot start is recorded after pacing, so encode time cannot make
+            // the merge run faster than 10fps.
             last_compose = now;
             std::vector<unsigned char> buf;
-            if (hw_ok) {
-                try {
-                    std::lock_guard<std::mutex> lk(jpeg_hw_mutex());
-                    auto& grp = groups_[g];
-                    for (int i = 0; i < 9; ++i) {
-                        int x = (i % 3) * 640;
-                        int y = (i / 3) * 360;
-                        if (!cur[i] || cur[i]->empty()) {
-                            grp.cached_src[i].reset();
-                            grp.cached_img[i].reset();
-                            bmcv.image_copy_to(black_bm, canvas, x, y);
-                            continue;
-                        }
-                        // Static/status tiles repeat for seconds; decoding them
-                        // on every merge frame was the main cost. Decode only
-                        // when the tile bytes actually changed.
-                        if (!grp.cached_img[i] || grp.cached_src[i] != cur[i]) {
-                            if (!jpeg_markers_ok(*cur[i])) {
-                                // Truncated tile: keep the previous image and
-                                // retry when new bytes arrive (KI-030).
-                                if (!grp.cached_img[i])
-                                    bmcv.image_copy_to(black_bm, canvas, x, y);
-                                else
-                                    bmcv.image_copy_to(*grp.cached_img[i], canvas, x, y);
-                                continue;
-                            }
-                            sail::BMImage img =
-                                bmcv.imdecode(cur[i]->data(), cur[i]->size());
-                            if (img.width() <= 0 || img.height() <= 0) {
-                                // Decode failed: keep the last good tile rather
-                                // than flashing black/colour noise.
-                                grp.cached_src[i] = cur[i];
-                                if (grp.cached_img[i])
-                                    bmcv.image_copy_to(*grp.cached_img[i], canvas, x, y);
-                                else
-                                    bmcv.image_copy_to(black_bm, canvas, x, y);
-                                continue;
-                            }
-                            if (img.width() == 640 && img.height() == 360) {
-                                grp.cached_img[i] =
-                                    std::make_shared<sail::BMImage>(std::move(img));
-                            } else {
-                                sail::BMImage r = bmcv.resize(
-                                    img, 640, 360,
-                                    bmcv_resize_algorithm::BMCV_INTER_LINEAR);
-                                grp.cached_img[i] =
-                                    std::make_shared<sail::BMImage>(std::move(r));
-                            }
-                            grp.cached_src[i] = cur[i];
-                        }
-                        if (grp.cached_img[i])
-                            bmcv.image_copy_to(*grp.cached_img[i], canvas, x, y);
-                        else
-                            bmcv.image_copy_to(black_bm, canvas, x, y);
-                    }
-                    std::string ext = ".jpg";
-                    if (!bmcv.imencode(ext, canvas, buf)) buf.clear();
-                } catch (const std::exception& e) {
-                    log_warn("aggregate hw: " + std::string(e.what()));
-                    buf.clear();
-                    hw_ok = false;
-                }
-            }
-            if (buf.empty()) {
-                // CPU fallback (or no hardware path): compose with OpenCV.
-                cv::Mat canvas_cv(1080, 1920, CV_8UC3, cv::Scalar(0, 0, 0));
+            int64_t t_enc0 = now, t_enc1 = now;
+            bool encoded = false;
+            {
+                std::lock_guard<std::mutex> lk(groups_[g].canvas_m);
+                sail::BMImage& canvas = *groups_[g].canvas;
                 for (int i = 0; i < 9; ++i) {
-                    cv::Mat tile = black_cv;
-                    if (cur[i] && !cur[i]->empty()) {
-                        try {
-                            cv::Mat img = cv::imdecode(*cur[i], cv::IMREAD_COLOR);
-                            if (!img.empty()) {
-                                if (img.cols != 640 || img.rows != 360)
-                                    cv::resize(img, tile, cv::Size(640, 360));
-                                else
-                                    tile = img;
-                            }
-                        } catch (const std::exception& e) {
-                            log_warn("aggregate imdecode: " + std::string(e.what()));
-                        }
+                    const int x = (i % 3) * 640;
+                    const int y = (i / 3) * 360;
+                    if (is_empty[i]) {
+                        bmcv.image_copy_to(placeholder_bm, canvas, x, y);
+                        continue;
                     }
-                    tile.copyTo(canvas_cv(cv::Rect((i % 3) * 640, (i / 3) * 360,
-                                                   640, 360)));
+                    if (!is_status[i]) continue;  // live tile already painted
+                    if (!st[i] || st[i]->empty()) continue;
+                    if (seen_status[i] == st[i]) continue;  // already painted
+                    if (!jpeg_markers_ok(*st[i])) continue;
+                    sail::BMImage img =
+                        bmcv.imdecode(st[i]->data(), st[i]->size());
+                    if (img.width() <= 0 || img.height() <= 0) continue;
+                    if (img.width() == 640 && img.height() == 360) {
+                        bmcv.image_copy_to(img, canvas, x, y);
+                    } else {
+                        sail::BMImage r = bmcv.resize(
+                            img, 640, 360, bmcv_resize_algorithm::BMCV_INTER_LINEAR);
+                        bmcv.image_copy_to(r, canvas, x, y);
+                    }
+                    seen_status[i] = st[i];
                 }
-                if (!cv::imencode(".jpg", canvas_cv, buf)) {
-                    log_warn("aggregate imencode failed");
-                    continue;
+                t_enc0 = now_ms();
+                {
+                    // Hardware JPU when AIDETECT_HW_JPEG=1 (one worker thread,
+                    // see jpeg_hw.hpp), CPU libjpeg otherwise.  CPU imencode is
+                    // ~110-150 ms for 1080p while 36 streams decode, which caps
+                    // the merge wall at ~5 fps.
+                    std::lock_guard<std::mutex> jlk(jpeg_hw_mutex());
+                    encoded = encode_jpeg(bmcv, canvas, buf);
+                }
+                t_enc1 = now_ms();
+                encoded = encoded && !buf.empty();
+                if (!encoded || buf.empty()) {
+                    const int64_t tnow = now_ms();
+                    if (tnow - last_fail_log > 10000) {
+                        last_fail_log = tnow;
+                        log_warn("aggregate encode failed for group " +
+                                 std::to_string(g));
+                    }
                 }
             }
+            if (!encoded || buf.empty()) continue;
             {
                 std::lock_guard<std::mutex> lk(groups_[g].out_mu);
                 groups_[g].latest =
@@ -423,6 +458,25 @@ private:
                 groups_[g].has_new = true;
             }
             groups_[g].out_cv.notify_one();
+            {
+                const int64_t t_done = now_ms();
+                ++stat_n;
+                stat_wait += t_got - t_loop;
+                stat_compose += t_done - t_got;
+                stat_enc += t_enc1 - t_enc0;
+                const int64_t span = t_done - stat_t0;
+                if (profiling() && span >= 5000 && stat_n > 0) {
+                    log_info("agg g=" + std::to_string(g) +
+                             " fps=" + std::to_string(stat_n * 1000 / span) +
+                             " wait_ms=" + std::to_string(stat_wait / stat_n) +
+                             " compose_ms=" +
+                             std::to_string(stat_compose / stat_n) +
+                             " enc_ms=" + std::to_string(stat_enc / stat_n) +
+                             " jpeg_kb=" + std::to_string(buf.size() / 1024));
+                    stat_n = stat_wait = stat_compose = stat_enc = 0;
+                    stat_t0 = t_done;
+                }
+            }
         }
     }
 
@@ -633,6 +687,15 @@ public:
                 return hub_.wanted("all_" + std::to_string(group + 1));
             },
             [this](const std::string& id, const Json& report) { report_alarm(id, report); });
+        // Device-to-device merge tiles: the task renders 640x360 BGR and the
+        // aggregator copies it into the shared canvas.  Status cards keep using
+        // the JPEG tile_cb_ above.
+        task->set_tile_frame_cb(
+            [this](int g, int s, sail::BMImage& tile, sail::Bmcv& bmcv) {
+                agg_.update_frame(g, s, tile, bmcv);
+            });
+        // Apply the global recording window (参数配置) to the new task.
+        task->set_recording_params(rec_duration_s_.load(), rec_ratio_.load());
         {
             std::lock_guard<std::mutex> lk(m_);
             tasks_[task_id] = task;
@@ -951,6 +1014,76 @@ public:
         return j;
     }
 
+    // Global recording window from the 参数配置 page (production
+    // VideoRecordSec / VideoRecordPrefix): 视频录制时长 5~30s and 回溯比例
+    // 0~1 (default 10s / 0.5 => 5s before + 5s after the alarm image).
+    // Polled with the reconcile loop and applied to running tasks without a
+    // restart; a task only rebuilds its packet ring when the window changes.
+    void refresh_recording_params() {
+        if (!cfg_.config_file.empty()) return;
+        try {
+            std::string url = cfg_.config_base +
+                              "/aibox/api/ParamConfig/GetParamConfigPage?PageIndex=1&PageSize=100";
+            std::map<std::string, std::string> headers{
+                {"Authorization", "Bearer " + jwt_.create("admin")}};
+            auto r = HttpClient::get(url, headers, 5000);
+            if (r.status != 200) return;
+            Json root = Json::parse(r.body);
+            if (!root.contains("data") || !root["data"].contains("list")) return;
+            int dur = rec_duration_s_.load();
+            double ratio = rec_ratio_.load();
+            for (auto& item : root["data"]["list"]) {
+                const std::string code = item.value("code", "");
+                const std::string val = item.value("paramValue", "");
+                if (code == "AlarmVideoDurationSeconds") {
+                    try {
+                        dur = std::stoi(val);
+                    } catch (...) {
+                    }
+                } else if (code == "VideoRecordPrefix") {
+                    try {
+                        ratio = std::stod(val);
+                    } catch (...) {
+                    }
+                }
+            }
+            dur = std::max(5, std::min(30, dur));
+            if (!(ratio > 0.0)) ratio = 0.5;
+            if (ratio > 1.0) ratio = 1.0;
+            const bool changed = dur != rec_duration_s_.load() ||
+                                 std::fabs(ratio - rec_ratio_.load()) > 1e-6;
+            rec_duration_s_ = dur;
+            rec_ratio_ = ratio;
+            if (!changed) return;
+            log_info("recording params from parameter-config: duration=" +
+                     std::to_string(dur) + "s ratio=" + std::to_string(ratio));
+            std::vector<std::shared_ptr<Task>> tasks;
+            {
+                std::lock_guard<std::mutex> lk(m_);
+                for (auto& kv : tasks_) tasks.push_back(kv.second);
+            }
+            for (auto& t : tasks)
+                if (t) t->set_recording_params(dur, ratio);
+        } catch (const std::exception& e) {
+            log_warn(std::string("recording params fetch failed: ") + e.what());
+        }
+    }
+
+    // Number of running tasks whose last decoded frame is older than `secs`.
+    // Used by the resource watchdog in main.cpp: a growing dmabuf fd count is
+    // only dangerous when channels actually starve (see main.cpp comment).
+    int starved_count(int64_t secs) {
+        const int64_t age_ms = secs * 1000;
+        int n = 0;
+        std::lock_guard<std::mutex> lk(m_);
+        for (auto& kv : tasks_) {
+            auto& t = kv.second;
+            if (!t || !t->running() || !t->everFrame()) continue;
+            if (t->lastFrameAgeMs() > age_ms) ++n;
+        }
+        return n;
+    }
+
     // Production TaskChannel/TaskInstance have healthy()/checkRunCondition;
     // sail::Decoder::read() can stay blocked forever after a gateway death,
     // so the in-Task watchdog is not enough.  Recreate the whole task when no
@@ -1150,6 +1283,9 @@ private:
     std::map<std::string, ProbeEntry> probe_cache_;
     std::map<std::string, int64_t> last_supervisor_restart_ms_;
     int64_t last_supervisor_action_ms_ = 0;
+    // 参数配置: 视频录制时长 / 回溯比例 (production VideoRecordSec/Prefix).
+    std::atomic<int> rec_duration_s_{10};
+    std::atomic<double> rec_ratio_{0.5};
 
 };
 

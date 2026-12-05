@@ -21,6 +21,7 @@
 #include "alarm_recorder.hpp"
 #include "decode_pool.hpp"
 #include "isc.hpp"
+#include "jpeg_hw.hpp"
 #include "model.hpp"
 #include <sail/cvwrapper.h>
 #include <spawn.h>
@@ -85,6 +86,10 @@ using SinglePreviewCallback = std::function<void(const std::string& task_id,
 using DemandCallback = std::function<bool()>;
 using AlarmCallback = std::function<void(const std::string& task_id,
                                          const Json& report)>;
+// Device tile callback for the merge wall: the task renders its 640x360 BGR
+// tile and the merge copies it into the shared canvas (no JPEG round trip).
+using TileFrameCallback =
+    std::function<void(int group, int slot, sail::BMImage& tile, sail::Bmcv& bmcv)>;
 class Task {
 public:
     Task(TaskConfig cfg, int group, int slot, AppConfig app, ModelScheduler& scheduler,
@@ -108,6 +113,16 @@ public:
             cfg_.channel_address = cfg_.channel_address.substr(7);
         file_source_ = !is_stream_source(cfg_.channel_address) &&
                        std::filesystem::exists(cfg_.channel_address);
+        // 2026-12-04: RTSP now also goes through the ffmpeg gateway so the
+        // alarm packet ring gets the encoded stream (5s pre-roll + PTS rebased
+        // to 0).  Before this, a directly-decoded RTSP channel had no ring, so
+        // every alarm fell back to the --dump-only child, which aborts
+        // (rc=134 = SIGABRT), leaves no video, and only ever records the
+        // post-alarm window.  Local files keep direct decode (they never
+        // raise alarms) and ISC already used the gateway.
+        use_gateway_ = !file_source_ &&
+                       (cfg_.channel_address.rfind("isc://", 0) == 0 ||
+                        cfg_.channel_address.rfind("rtsp://", 0) == 0);
         // A local file decoded directly runs as fast as the VPU allows (a 9s
         // clip finishes in under a second), so playback is paced to the file's
         // own frame rate below.
@@ -485,7 +500,19 @@ public:
                 // clock forever and cannot tell "reconnecting" from "dead".
                 const int64_t last = ever_frame_.load() ? last_frame_ms_.load()
                                                         : started_ms_.load();
-                const bool stale = last > 0 && now - last > 3000;
+                // 3 s was far too tight for a box that decodes 36 streams on
+                // one VPU: a normal load spike (CPU/VPU contention while the
+                // merge is being watched) parks a decode thread for seconds and
+                // the UI painted the black "已断开" card over a healthy
+                // channel, then "监控视频流已恢复" over the next frame - which
+                // is exactly the "disconnect/reconnect loop" the user saw.
+                // Production holds the last frame and only reports a channel
+                // after a real outage, so the threshold is configurable and
+                // defaults to 10 s.
+                const bool stale = last > 0 && now - last > stream_stale_ms_;
+                // Frames are flowing again: undo the watchdog backoff so the
+                // next real stall restarts quickly.
+                if (last > 0 && now - last < 5000) stall_restart_count_ = 0;
                 if (stale) need_recover_status_ = true;
                 if (stale && now / 1000 != last_heartbeat_s) {
                     last_heartbeat_s = static_cast<int>(now / 1000);
@@ -521,12 +548,23 @@ public:
                 // dead stream without destroying an imminent clip.
                 bool stalled = ever_frame_.load() && (now - last > 45000);
                 bool never = (!ever_frame_.load() && now - started_ms_ > 60000);
+                // Escalating restart interval: a channel whose upstream is
+                // genuinely dead (ISC 500 / camera offline) used to restart its
+                // gateway every 60s forever.  Each restart re-opens a decoder and
+                // leaks dmabuf, which is what drove the 2026-12-05 morning
+                // recycle loop (dmabuf 635 -> 1366 in ~50 min).  Back off to
+                // 2/4/8/10 minutes when restarts keep not producing frames; a
+                // single delivered frame resets it to 60s.
+                const int64_t stall_interval_ms =
+                    std::min<int64_t>(600000, 60000LL << std::min(stall_restart_count_.load(), 3));
                 if ((stalled || never) && !gateway_pid_.empty() &&
-                    now - last_stall_restart_ms_ > 60000) {
+                    now - last_stall_restart_ms_ > stall_interval_ms) {
                     last_stall_restart_ms_ = now;
+                    if (stall_restart_count_ < 60) ++stall_restart_count_;
                     log_warn(cfg_.task_id + (ever_frame_.load()
                                                  ? " frame watchdog: no frame for 45s, restart gateway"
-                                                 : " frame watchdog: no first frame for 30s, restart gateway"));
+                                                 : " frame watchdog: no first frame for 30s, restart gateway") +
+                             " (backoff " + std::to_string(stall_interval_ms / 1000) + "s)");
                     publish_status("视频流卡住，正在重连...");
                     stop_gateway();
                     // Decoder::read() blocks on an empty UDP socket with no
@@ -557,6 +595,34 @@ public:
         release_high_res();
     }
     void debug_trigger() { debug_alarm_ = true; }
+    // Wired by TaskManager right after construction: the merge canvas lives in
+    // the Aggregator, which owns the 1920x1080 device buffer.
+    void set_tile_frame_cb(TileFrameCallback cb) { tile_bm_cb_ = std::move(cb); }
+    // Global recording window, driven by the 参数配置 page (production
+    // VideoRecordSec / VideoRecordPrefix).  duration 5~30s, ratio 0~1;
+    // pre = round(duration*ratio), post = duration - pre.
+    void set_recording_params(int duration_s, double backtrack_ratio) {
+        duration_s = std::max(5, std::min(30, duration_s));
+        if (!(backtrack_ratio > 0.0)) backtrack_ratio = 0.5;
+        if (backtrack_ratio > 1.0) backtrack_ratio = 1.0;
+        int pre = static_cast<int>(std::lround(duration_s * backtrack_ratio));
+        if (pre < 1) pre = 1;
+        if (pre > duration_s - 1) pre = std::max(1, duration_s - 1);
+        const int post = std::max(1, duration_s - pre);
+        const bool changed = pre != pre_alarm_seconds_.load() ||
+                             post != post_alarm_seconds_.load();
+        pre_alarm_seconds_ = pre;
+        post_alarm_seconds_ = post;
+        if (!changed) return;
+        log_info(cfg_.task_id + " recording window: duration=" +
+                 std::to_string(duration_s) + "s ratio=" +
+                 std::to_string(backtrack_ratio) + " pre=" +
+                 std::to_string(pre) + " post=" + std::to_string(post));
+        // The ring must hold the new pre-roll; rebuild it unless an alarm clip
+        // is already in flight (that one keeps the old window).
+        if (!pending_.active && recorder_ && recorder_->running())
+            restart_recorder();
+    }
     // Hot config update: the infer thread rebuilds models/ROI between frames,
     // matching production's TaskChannel::archiveUpdated -> taskArchiveApply
     // path (no task restart).  A source/name change still needs a restart.
@@ -631,6 +697,18 @@ public:
         j["lastFrameAgeMs"] = lastFrameAgeMs();
         j["lastProgressAgeMs"] = lastProgressAgeMs();
         j["everFrame"] = ever_frame_.load();
+        // Cumulative counters (2026-12-01): preview instability triage needs
+        // to know whether a channel is slow at decode, at tile render or at
+        // status-card generation.  Rates are computed by the caller from two
+        // samples.
+        j["frames"] = frames_total_.load();
+        j["statusCards"] = status_cards_.load();
+        j["tileRenders"] = tile_renders_.load();
+        j["singleRenders"] = single_renders_.load();
+        j["tileMs"] = dbg_tile_ms_.load();
+        j["singleMs"] = dbg_single_ms_.load();
+        j["trackMs"] = dbg_track_ms_.load();
+        j["gapMs"] = dbg_gap_ms_.load();
         return j;
     }
 private:
@@ -887,7 +965,11 @@ private:
                         int re = decode_pool_.add(group_, slot_, source);
                         if (re >= 0) {
                             open_fail_count_ = 0;
-                            publish_status("监控视频流已恢复");
+                            // Do not paint a black "已恢复" card over the live
+                            // picture: the next real frame replaces it anyway
+                            // and the flash reads as another disconnect.
+                            set_stream_status("");
+                            log_info(cfg_.task_id + " multidecoder reconnected");
                         }
                     }
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -960,7 +1042,7 @@ private:
                     // ISC keeps the gateway: 36 direct sail::Decoder objects exhaust the
                     // VPU on this box (verified: whole box stalls, reboot
                     // needed).  Non-ISC sources decode in-process.
-                    if (direct_decode_enabled() && !isc_source) {
+                    if (direct_decode_enabled() && !use_gateway_) {
                         source_url_ = direct_decode_url();
                         gateway_ok = !source_url_.empty();
                     } else {
@@ -1124,7 +1206,7 @@ private:
                         // ISC keeps the gateway: 36 direct sail::Decoder objects exhaust the
                     // VPU on this box (verified: whole box stalls, reboot
                     // needed).  Non-ISC sources decode in-process.
-                    if (direct_decode_enabled() && !isc_source) {
+                    if (direct_decode_enabled() && !use_gateway_) {
                             source_url_ = direct_decode_url();
                             gateway_ok = !source_url_.empty();
                         } else {
@@ -1141,7 +1223,9 @@ private:
                             decoder_dump_used_ = false;
                             fail_count = 0;
                             log_info(cfg_.task_id + " decoder reconnected");
-                            publish_status("监控视频流已恢复");
+                            // Reset the status text instead of pushing a black
+                            // "已恢复" card; the next frame overwrites nothing.
+                            set_stream_status("");
                         } else {
                             if (isc_source) ++isc_rot_;
                             publish_status("重连失败，继续重试");
@@ -1155,12 +1239,19 @@ private:
                 // Real-time pacing for local files: decode alone is much
                 // faster than playback, and an unpaced clip reopens every
                 // couple of seconds.  Keep the loop at the source's own rate.
+                // AIDETECT_FILE_MAX_FPS optionally slows playback further: a
+                // 4K test clip at 25 fps costs ~200 Mpix/s of VPU decoding,
+                // while detection only runs at ~3 Hz, so the knob trades
+                // playback speed for box headroom (0 = source rate).
                 if (file_source_ && file_fps_ > 0) {
+                    double play_fps = file_fps_;
+                    if (file_max_fps_ > 0 && file_max_fps_ < play_fps)
+                        play_fps = file_max_fps_;
                     const int64_t now = now_ms();
                     if (pace_t0_ms_ <= 0) pace_t0_ms_ = now;
                     ++paced_frames_;
                     const double due =
-                        pace_t0_ms_ + paced_frames_ * 1000.0 / file_fps_;
+                        pace_t0_ms_ + paced_frames_ * 1000.0 / play_fps;
                     const double wait = due - now;
                     if (wait > 0 && wait < 1000)
                         std::this_thread::sleep_for(
@@ -1196,6 +1287,10 @@ private:
             }
             decoder_ = nullptr;
             log_error(cfg_.task_id + " task exception: " + error_);
+            // A hung VPU poisons every later decoder open; the watchdog has to
+            // recycle the process (only a fresh bm_dev init clears it).
+            if (error_.find("VPU is hung") != std::string::npos)
+                vpu_hung_flag() = true;
         }
         running_ = false;
     }
@@ -3258,6 +3353,14 @@ private:
                         bool remember = true) {
         if (stop_) return;
         if (remember) set_stream_status(text);
+        // Nobody is watching this channel or its merge group: rendering the card
+        // costs a FreeType pass and a JPEG encode per second per dead channel
+        // (up to 36) and would be pushed into the merge slots for nothing.
+        // Production only opens the JPEG encoder when a watcher exists
+        // (MJpegInstance::anyWatcher()).
+        const bool watched = (want_single_ && want_single_()) ||
+                             (want_tile_ && want_tile_());
+        if (!watched) return;
         int64_t now = now_ms();
         if (!force && now - last_status_ms_ < 400) return;
         last_status_ms_ = now;
@@ -3339,6 +3442,7 @@ private:
             std::lock_guard<std::mutex> lk(jpeg_mutex_);
             latest_jpeg_ = std::make_shared<std::vector<unsigned char>>(buf);
         }
+        ++status_cards_;
         if (single_cb_) single_cb_(cfg_.task_id, buf);
         if (tile_cb_) tile_cb_(cfg_.task_id, group_, slot_, buf);
     }
@@ -3505,11 +3609,35 @@ private:
     void process_frame(sail::BMImage& frame, sail::Handle& handle,
                        sail::Bmcv& bmcv, int& frame_id) {
         const int64_t frame_ts = now_ms();
+        {
+            const int64_t prev = last_frame_ms_.load();
+            if (prev > 0) {
+                const int64_t gap = frame_ts - prev;
+                dbg_gap_ms_ = gap;
+                // A gap this large is what makes the browser see "disconnected"
+                // even though the task never restarted: log it once per gap so
+                // the decode cadence can be attributed (VPU contention vs
+                // preview blocking the decode thread).
+                if (gap > 2000) {
+                    log_warn(cfg_.task_id + " decode gap " +
+                             std::to_string(gap) + "ms (frames=" +
+                             std::to_string(frames_total_.load()) + ")");
+                }
+            }
+        }
+        ++frames_total_;
         last_frame_ms_ = frame_ts;
         queued_frame_ms_ = frame_ts;
         current_frame_ms_ = frame_ts;
-        if (need_recover_status_.exchange(false))
-            publish_status("监控视频流已恢复");
+        if (need_recover_status_.exchange(false)) {
+            // Frames are flowing again.  Production resumes the picture without
+            // an OSD card; drawing "监控视频流已恢复" here produced the black
+            // flash the user reported as "reconnecting".  Clear the sticky
+            // status text so a later stall renders "视频流卡住/已断开 Ns"
+            // instead of "已恢复 已断开 Ns".
+            set_stream_status("");
+            log_info(cfg_.task_id + " stream recovered after stall");
+        }
         if (!ever_frame_.exchange(true)) set_stream_error("");
             last_progress_ms_ = now_ms();
         if (debug_alarm_.exchange(false) && !models_.empty()) {
@@ -4238,7 +4366,7 @@ private:
         if (forced_area) {
             try {
                 Size2 sz = preview_target(frame.width(), frame.height());
-                auto raw = render_preview_fast(frame, bmcv, sz.w, sz.h, {}, false, false);
+                auto raw = render_preview_fast(frame, bmcv, handle, sz.w, sz.h, {}, false, false);
                 if (!raw.empty()) {
                     std::lock_guard<std::mutex> lk(area_jpeg_mutex_);
                     latest_area_jpeg_ =
@@ -4399,7 +4527,18 @@ private:
             preview_busy_ = false;
             return;
         }
-        if (!dets.empty() || !persons.empty() || !preview_tracks_.empty()) {
+        // LK tracking only pays off on the large single-channel picture.  A
+        // merge tile is 640x360 (about 426x240 on screen): the boxes from the
+        // latest detection snapshot are within a few pixels of the tracked
+        // position, the difference is invisible, and tracking costs a VPP
+        // resize + BGR convert + two LK passes per task per tick (27~51 ms
+        // measured) competing with decoding and JPEG for the same VPU/VPP.
+        // Merge-only viewers therefore draw the raw snapshot boxes; the
+        // single-channel viewer keeps the frame-accurate tracker.
+        if (!want_single && !preview_tracks_.empty()) preview_tracks_.clear();
+        std::vector<Detection> base_persons = persons;
+        if (want_single &&
+            (!dets.empty() || !persons.empty() || !preview_tracks_.empty())) {
             // Match the halving rule inside track_preview_boxes so the pooled
             // scratch image is exactly the size it will resize into.
             const int fw0 = preview_img_.width();
@@ -4418,14 +4557,16 @@ private:
                 track_img_w_ = tw0;
                 track_img_h_ = th0;
             }
-            std::vector<Detection> base_persons = persons;
             dets = track_preview_boxes(preview_img_, track_img_, bmcv,
                                        std::move(dets), std::move(persons),
                                        selected_ts, now);
+        }
+        {
             // Draw the base person/head boxes as blue target boxes, like the
-            // production live view.  They are appended after tracking so they
-            // never take part in the alarm-label association, and inserted at
-            // the front so a confirmed (red) attribute box is drawn on top.
+            // production live view (single channel and merge tiles both).  They
+            // are appended after tracking so they never take part in the
+            // alarm-label association, and inserted at the front so a confirmed
+            // (red) attribute box is drawn on top.
             std::vector<Detection> base_boxes;
             base_boxes.reserve(base_persons.size());
             for (auto& p : base_persons) {
@@ -4455,6 +4596,7 @@ private:
                 preview_has_work_ = true;
             }
             preview_cv_.notify_one();
+            dbg_track_ms_ = pv_t_track - pv_t0;
             if (profiling() && pv_t_track - last_pvprof_ms_ >= 2000) {
                 last_pvprof_ms_ = pv_t_track;
                 log_info(cfg_.task_id + " preview path track_ms=" +
@@ -4491,9 +4633,25 @@ private:
             try {
             if (!frame) continue;
                 if (want_tile) {
-                    auto jpeg = render_tile_fast(*frame, bmcv, handle, dets);
-                    if (!jpeg.empty() && tile_cb_)
-                        tile_cb_(cfg_.task_id, group_, slot_, jpeg);
+                    const int64_t t_tile0 = now_ms();
+                    if (tile_bm_cb_) {
+                        // Production path: hand the BGR tile to the merge so it
+                        // can be copied on the device; no JPEG encode/decode.
+                        sail::BMImage* bm =
+                            render_tile_bm(*frame, bmcv, handle, dets);
+                        dbg_tile_ms_ = now_ms() - t_tile0;
+                        if (bm) {
+                            ++tile_renders_;
+                            tile_bm_cb_(group_, slot_, *bm, bmcv);
+                        }
+                    } else {
+                        auto jpeg = render_tile_fast(*frame, bmcv, handle, dets);
+                        dbg_tile_ms_ = now_ms() - t_tile0;
+                        if (!jpeg.empty() && tile_cb_) {
+                            ++tile_renders_;
+                            tile_cb_(cfg_.task_id, group_, slot_, jpeg);
+                        }
+                    }
                 }
                 if (want_single) {
                     const int64_t pv_render_t0 = now_ms();
@@ -4502,13 +4660,15 @@ private:
                     for (auto& d : dets) if (d.pending) any_pending = true;
                     auto jpeg = any_pending
                         ? render_jpeg(*frame, bmcv, sz.w, sz.h, dets)
-                        : render_preview_fast(*frame, bmcv, sz.w, sz.h, dets);
+                        : render_preview_fast(*frame, bmcv, handle, sz.w, sz.h, dets);
                     if (!jpeg.empty()) {
                         {
                             std::lock_guard<std::mutex> lk(jpeg_mutex_);
                             latest_jpeg_ = std::make_shared<std::vector<unsigned char>>(jpeg);
                         }
                         last_area_ms_ = now_ms();
+                        dbg_single_ms_ = now_ms() - pv_render_t0;
+                        ++single_renders_;
                         if (single_cb_) single_cb_(cfg_.task_id, jpeg);
                         if (profiling() && now_ms() - pv_render_t0 > 0) {
                             log_info(cfg_.task_id + " preview render_ms=" +
@@ -4525,15 +4685,20 @@ private:
         }
         preview_busy_ = false;
     }
-    // Low-resolution merge tile: VPP resize + bmcv rectangles + JPU JPEG, all on
-    // the device. No CPU copy/label pass is needed for the 3x3 grid.
-    std::vector<unsigned char> render_tile_fast(sail::BMImage& frame, sail::Bmcv& bmcv,
-                                                sail::Handle& handle,
-                                                const std::vector<Detection>& dets) {
-        int tw = tile_w_, th = tile_h_;
-        if (frame.width() <= 0 || frame.height() <= 0) return {};
-        float sx = static_cast<float>(tw) / frame.width();
-        float sy = static_cast<float>(th) / frame.height();
+    // Low-resolution merge tile rendered directly on the device: VPP resize,
+    // bmcv rectangles and the task OSD plate, with NO JPEG encode.  The caller
+    // copies the returned BGR tile straight into the merge canvas
+    // (Aggregator::update_frame), which mirrors production's
+    // MergeInstance::onChannelImageArrived and is why a merged frame now costs
+    // one JPEG encode instead of nine decodes + nine encodes.  Measured before
+    // the change (2026-12-01): tile render 3.0~4.7 s, merge 1.1 fps.
+    sail::BMImage* render_tile_bm(sail::BMImage& frame, sail::Bmcv& bmcv,
+                                  sail::Handle& handle,
+                                  const std::vector<Detection>& dets) {
+        const int tw = tile_w_, th = tile_h_;
+        if (frame.width() <= 0 || frame.height() <= 0) return nullptr;
+        const float sx = static_cast<float>(tw) / frame.width();
+        const float sy = static_cast<float>(th) / frame.height();
         try {
             if (tile_img_w_ != tw || tile_img_h_ != th) {
                 tile_img_ = sail::BMImage(handle, th, tw, frame.format(),
@@ -4543,9 +4708,24 @@ private:
             }
             if (bmcv.vpp_resize(frame, tile_img_, tw, th,
                                 bmcv_resize_algorithm::BMCV_INTER_LINEAR) != 0)
-                return {};
-            sail::BMImage bgr = bmcv.vpp_convert_format(tile_img_, FORMAT_BGR_PACKED);
-            draw_roi_bm(bmcv, bgr, tw, th);
+                return nullptr;
+            // Reuse one BGR tile buffer: a fresh BMImage per tile churned the
+            // dma-buf allocator and this runs at ~8 Hz per watched task.
+            if (tile_bgr_w_ != tw || tile_bgr_h_ != th) {
+                tile_bgr_ = sail::BMImage(handle, th, tw, FORMAT_BGR_PACKED,
+                                          DATA_TYPE_EXT_1N_BYTE);
+                tile_bgr_w_ = tw;
+                tile_bgr_h_ = th;
+            }
+            if (bmcv.vpp_convert_format(tile_img_, tile_bgr_) != 0) {
+                // Older SDK builds only support the allocating overload.
+                tile_bgr_ = bmcv.vpp_convert_format(tile_img_, FORMAT_BGR_PACKED);
+                if (tile_bgr_.width() <= 0 || tile_bgr_.height() <= 0)
+                    return nullptr;
+                tile_bgr_w_ = tw;
+                tile_bgr_h_ = th;
+            }
+            draw_roi_bm(bmcv, tile_bgr_, tw, th);
             for (auto& d : dets) {
                 if (!d.target && !d.pending && !d.confirmed && !d.base_person) continue;
                 if (d.base_person) {
@@ -4575,33 +4755,38 @@ private:
                     (d.base_person || d.pending)
                         ? std::make_tuple(255, 0, 0)
                         : (d.target ? std::make_tuple(0, 0, 255) : std::make_tuple(0, 255, 0));
-                bmcv.rectangle(bgr, x, y, w, h, color, 2);
+                bmcv.rectangle(tile_bgr_, x, y, w, h, color, 2);
             }
             {
                 std::lock_guard<std::mutex> font_lock(font_mutex());
                 auto bar = task_bar_bm(tw, th);
                 if (bar && bar->width() > 0 && bar->height() > 0)
-                    bmcv.image_copy_to(*bar, bgr, tw - bar->width(), 0);
+                    bmcv.image_copy_to(*bar, tile_bgr_, tw - bar->width(), 0);
             }
-            std::vector<unsigned char> buf;
-            {
-                std::lock_guard<std::mutex> lk(jpeg_hw_mutex());
-                std::string ext = ".jpg";
-                if (!bmcv.imencode(ext, bgr, buf)) buf.clear();
-            }
-            // A truncated JPEG (encoder interrupted / frame recycled mid-encode)
-            // would decode into colour noise.  Drop it here: single preview
-            // keeps its previous frame, the merge keeps the previous tile.
-            if (!buf.empty() && jpeg_markers_ok(buf)) return buf;
-            if (!buf.empty()) {
-                log_warn(cfg_.task_id + " jpeg truncated, keep previous frame");
-                buf.clear();
-            }
-            return buf;
+            return &tile_bgr_;
         } catch (const std::exception& e) {
-            log_warn(cfg_.task_id + " tile preview: " + std::string(e.what()));
+            log_warn(cfg_.task_id + " tile render: " + std::string(e.what()));
         }
-        return render_jpeg(frame, bmcv, tw, th, dets);
+        return nullptr;
+    }
+    // JPEG fallback, used only when no canvas consumer is wired.
+    std::vector<unsigned char> render_tile_fast(sail::BMImage& frame, sail::Bmcv& bmcv,
+                                                sail::Handle& handle,
+                                                const std::vector<Detection>& dets) {
+        sail::BMImage* bm = render_tile_bm(frame, bmcv, handle, dets);
+        if (!bm) return render_jpeg(frame, bmcv, tile_w_, tile_h_, dets);
+        std::vector<unsigned char> buf;
+        {
+            std::lock_guard<std::mutex> lk(jpeg_hw_mutex());
+            std::string ext = ".jpg";
+            if (!bmcv.imencode(ext, *bm, buf)) buf.clear();
+        }
+        if (!buf.empty() && jpeg_markers_ok(buf)) return buf;
+        if (!buf.empty()) {
+            log_warn(cfg_.task_id + " jpeg truncated, keep previous frame");
+            buf.clear();
+        }
+        return buf;
     }
     // Single-channel preview: VPP downscale (never upscale) + JPU JPEG. Labels
     // reuse the same pre-rendered Chinese plates as the alarm images, copied on
@@ -4626,6 +4811,7 @@ private:
         return bm;
     }
     std::vector<unsigned char> render_preview_fast(sail::BMImage& frame, sail::Bmcv& bmcv,
+                                                   sail::Handle& handle,
                                                    int tw, int th,
                                                    const std::vector<Detection>& dets,
                                                    bool with_task_bar = true,
@@ -4634,10 +4820,50 @@ private:
         float sx = static_cast<float>(tw) / frame.width();
         float sy = static_cast<float>(th) / frame.height();
         try {
-            sail::BMImage scaled = bmcv.vpp_resize(
-                frame, tw, th, bmcv_resize_algorithm::BMCV_INTER_LINEAR);
-            sail::BMImage bgr = bmcv.vpp_convert_format(scaled, FORMAT_BGR_PACKED);
-            if (with_roi) draw_roi_bm(bmcv, bgr, tw, th);
+            // maybe_preview already scaled the frame to preview_target(), so
+            // resizing it to the same size again was one redundant VPP resize
+            // per preview frame (~30-50 ms while 36 streams run).  Buffers are
+            // pooled too: the old code allocated two BMImages (dma-buf) per
+            // frame.  The ROI-editor area render (with_task_bar == false) runs
+            // on the decode thread and keeps the allocating path so it cannot
+            // race the preview worker over a pooled buffer.
+            const bool pooled = with_task_bar;
+            sail::BMImage local_scaled, local_bgr;
+            sail::BMImage* bgr = nullptr;
+            if (pooled) {
+                if (pv_bgr_w_ != tw || pv_bgr_h_ != th) {
+                    pv_bgr_ = sail::BMImage(handle, th, tw, FORMAT_BGR_PACKED,
+                                            DATA_TYPE_EXT_1N_BYTE);
+                    pv_bgr_w_ = tw;
+                    pv_bgr_h_ = th;
+                }
+                if (frame.width() == tw && frame.height() == th) {
+                    if (bmcv.vpp_convert_format(frame, pv_bgr_) != 0) return {};
+                } else {
+                    if (pv_scaled_w_ != tw || pv_scaled_h_ != th) {
+                        pv_scaled_ = sail::BMImage(handle, th, tw, frame.format(),
+                                                   DATA_TYPE_EXT_1N_BYTE);
+                        pv_scaled_w_ = tw;
+                        pv_scaled_h_ = th;
+                    }
+                    if (bmcv.vpp_resize(frame, pv_scaled_, tw, th,
+                                        bmcv_resize_algorithm::BMCV_INTER_LINEAR) != 0)
+                        return {};
+                    if (bmcv.vpp_convert_format(pv_scaled_, pv_bgr_) != 0) return {};
+                }
+                bgr = &pv_bgr_;
+            } else {
+                if (frame.width() == tw && frame.height() == th) {
+                    local_bgr = bmcv.vpp_convert_format(frame, FORMAT_BGR_PACKED);
+                    bgr = &local_bgr;
+                } else {
+                    local_scaled = bmcv.vpp_resize(
+                        frame, tw, th, bmcv_resize_algorithm::BMCV_INTER_LINEAR);
+                    local_bgr = bmcv.vpp_convert_format(local_scaled, FORMAT_BGR_PACKED);
+                    bgr = &local_bgr;
+                }
+            }
+            if (with_roi) draw_roi_bm(bmcv, *bgr, tw, th);
             std::vector<std::tuple<int, int, int, int>> label_rects;
             for (auto& d : dets) {
                 if (!d.target && !d.pending && !d.confirmed && !d.base_person) continue;
@@ -4668,7 +4894,7 @@ private:
                     (d.base_person || d.pending)
                         ? std::make_tuple(255, 0, 0)
                         : (d.target ? std::make_tuple(0, 0, 255) : std::make_tuple(0, 255, 0));
-                int rrc = bmcv.rectangle(bgr, x, y, w, h, color, 2);
+                int rrc = bmcv.rectangle(*bgr, x, y, w, h, color, 2);
                 if (rrc != 0 && !rect_warned_) {
                     log_warn(cfg_.task_id + " bmcv.rectangle rc=" + std::to_string(rrc));
                     rect_warned_ = true;
@@ -4696,7 +4922,7 @@ private:
                     }
                     py = std::max(0, std::min(py, th - plate->height()));
                     label_rects.emplace_back(px, py, plate->width(), plate->height());
-                    int crc = bmcv.image_copy_to(*plate, bgr, px, py);
+                    int crc = bmcv.image_copy_to(*plate, *bgr, px, py);
                     if (crc != 0 && !plate_warned_) {
                         log_warn(cfg_.task_id + " plate copy rc=" + std::to_string(crc));
                         plate_warned_ = true;
@@ -4707,13 +4933,14 @@ private:
                 std::lock_guard<std::mutex> font_lock(font_mutex());
                 auto bar = task_bar_bm(tw, th);
                 if (bar && bar->width() > 0 && bar->height() > 0)
-                    bmcv.image_copy_to(*bar, bgr, tw - bar->width(), 0);
+                    bmcv.image_copy_to(*bar, *bgr, tw - bar->width(), 0);
             }
             std::vector<unsigned char> buf;
             {
                 std::lock_guard<std::mutex> lk(jpeg_hw_mutex());
-                std::string ext = ".jpg";
-                if (!bmcv.imencode(ext, bgr, buf)) buf.clear();
+                // Hardware JPU when AIDETECT_HW_JPEG=1 (single worker thread,
+                // see jpeg_hw.hpp); CPU libjpeg otherwise.
+                if (!encode_jpeg(bmcv, *bgr, buf)) buf.clear();
             }
             // A truncated JPEG (encoder interrupted / frame recycled mid-encode)
             // would decode into colour noise.  Drop it here: single preview
@@ -5199,14 +5426,23 @@ private:
                 log_warn(cfg_.task_id + " recorder ISC resolve failed: " + e.what());
             }
         }
-        int post = std::max(1, cfg_.video_duration - 5);
+        const int pre = pre_alarm_seconds_.load();
+        const int post = post_alarm_seconds_.load();
         int ring_mb = 32;
         if (const char* v = std::getenv("AIDETECT_REC_RING_MB"))
             ring_mb = std::max(8, std::atoi(v));
         recorder_ = std::make_unique<AlarmRingRecorder>();
-        recorder_->start(rec_url, 5, post, 5, ring_mb);
-        log_info(cfg_.task_id + " alarm packet ring started pre=5 post=" +
-                 std::to_string(post) + " ring_mb=" + std::to_string(ring_mb));
+        // keep = pre + margin.  The clip is written only after the post window
+        // has arrived, so the ring must additionally hold `post` seconds or the
+        // pre-roll gets trimmed away while waiting (seen 2026-12-04 with
+        // ratio=0.3: 8s ring, 7s post => only 1s of pre-roll left and the clip
+        // came out 8s instead of 10s).  margin = post + 2 keeps the full window.
+        const int margin = post + 2;
+        recorder_->start(rec_url, pre, post, margin, ring_mb);
+        log_info(cfg_.task_id + " alarm packet ring started pre=" +
+                 std::to_string(pre) + " post=" + std::to_string(post) +
+                 " keep=" + std::to_string(pre + margin) + "s ring_mb=" +
+                 std::to_string(ring_mb));
     }
     void stop_recorder() {
         if (!recorder_) return;
@@ -5227,7 +5463,7 @@ private:
         if (const char* v = std::getenv("AIDETECT_ALARM_BIAS_MS"))
             bias_ms = std::max(0, std::atoi(v));
         auto r = recorder_->request_clip(
-            alarm_ms - bias_ms, out, (pre_alarm_seconds_ + post + 20) * 1000);
+            alarm_ms - bias_ms, out, (pre_alarm_seconds_.load() + post + 20) * 1000);
         if (!r.ok) {
             log_warn(cfg_.task_id + " packet ring clip failed: " + r.error);
             return -1;
@@ -5305,7 +5541,10 @@ private:
         report["video"] = "";
         log_warn(cfg_.task_id + " ALARM model=" + model_name + " count=" +
                  std::to_string(count) + " img=" + img_path);
-        int post = std::max(1, cfg_.video_duration - 5);
+        // Global recording window (参数配置: 视频录制时长 / 回溯比例), production
+        // VideoRecordSec / VideoRecordPrefix.  pre + post == duration.
+        const int pre = pre_alarm_seconds_.load();
+        const int post = post_alarm_seconds_.load();
         if (pending_.active) {
             // Finalize the previous clip instead of dropping this alarm's
             // video. Rapid multi-algorithm alarms used to get video="" here.
@@ -5328,13 +5567,13 @@ private:
         // the alarm clip is produced in-process (production has the same
         // in-process recorder).  No helper process and no HTTP video service.
         if (rc != 0 && use_multi_)
-            rc = decode_pool_.dump(group_, slot_, 5, post, pending_.tmp_path);
+            rc = decode_pool_.dump(group_, slot_, pre, post, pending_.tmp_path);
         // The box runs with AIDETECT_NO_DUMP=1 to avoid SAIL dump crashes;
         // use the external video service when the packet ring could not
         // produce a file, otherwise HEVC/ISC tasks keep video_path empty.
         if (rc != 0 && std::getenv("AIDETECT_NO_DUMP")) {
             rc = dump_in_worker(upstream_url_.empty() ? source_url_ : upstream_url_,
-                                5, post, pending_.tmp_path);
+                                pre, post, pending_.tmp_path);
         }
         if (rc != 0 && !std::getenv("AIDETECT_NO_DUMP")) {
             if (use_multi_) {
@@ -5343,7 +5582,7 @@ private:
                 size_t colon = vurl.rfind(':');
                 if (colon != std::string::npos) {
                     Json req = {{"url", upstream_url_.empty() ? source_url_ : upstream_url_}, {"out", pending_.tmp_path},
-                                {"pre", 5}, {"post", post}};
+                                {"pre", pre}, {"post", post}};
                     auto reply = http_post_raw(vurl.substr(0, colon),
                                                vurl.substr(colon + 1),
                                                "/dump", req.dump(), 30000);
@@ -5355,10 +5594,10 @@ private:
                     }
                 }
                 if (rc != 0) {
-                    rc = dump_in_worker(upstream_url_.empty() ? source_url_ : upstream_url_, 5, post, pending_.tmp_path);
+                    rc = dump_in_worker(upstream_url_.empty() ? source_url_ : upstream_url_, pre, post, pending_.tmp_path);
                 }
             } else if (decoder_) {
-                rc = decoder_->dump(5, post, pending_.tmp_path);
+                rc = decoder_->dump(pre, post, pending_.tmp_path);
                 // sail::Decoder::dump() starts writing and needs the caller to
                 // keep reading for the post seconds; finalize later, not now.
                 async_dump = (rc == 0);
@@ -5506,9 +5745,13 @@ private:
     ModelScheduler& scheduler_;
     DecodePool& decode_pool_;
     bool use_multi_ = false;
+    // true when this task's source must go through the ffmpeg gateway (ISC and,
+    // since 2026-12-04, RTSP) so the alarm packet ring sees the encoded stream.
+    bool use_gateway_ = false;
     int open_fail_count_ = 0;
     SinglePreviewCallback single_cb_;
     PreviewCallback tile_cb_;
+    TileFrameCallback tile_bm_cb_;
     DemandCallback want_single_;
     DemandCallback want_tile_;
     AlarmCallback alarm_cb_;
@@ -5572,7 +5815,8 @@ private:
     std::string source_url_;
     std::string ring_dir_;
     std::unique_ptr<AlarmRingRecorder> recorder_;
-    int pre_alarm_seconds_ = 5;
+    std::atomic<int> pre_alarm_seconds_{5};
+    std::atomic<int> post_alarm_seconds_{5};
     std::thread preview_thread_;
     std::mutex preview_mu_;
     std::condition_variable preview_cv_;
@@ -5586,6 +5830,14 @@ private:
     sail::BMImage tile_img_;            // pooled merge tile (640x360)
     int tile_img_w_ = 0;
     int tile_img_h_ = 0;
+    sail::BMImage tile_bgr_;            // pooled BGR tile handed to the merge
+    int tile_bgr_w_ = 0;
+    int tile_bgr_h_ = 0;
+    // Pooled single-preview buffers (see render_preview_fast).
+    sail::BMImage pv_scaled_;
+    sail::BMImage pv_bgr_;
+    int pv_scaled_w_ = 0, pv_scaled_h_ = 0;
+    int pv_bgr_w_ = 0, pv_bgr_h_ = 0;
     std::vector<Detection> preview_dets_;
     std::vector<PreviewTrack> preview_tracks_;
     cv::Mat preview_prev_gray_;
@@ -5596,6 +5848,17 @@ private:
     bool preview_want_tile_ = false;
     bool preview_has_work_ = false;
     std::atomic<bool> preview_busy_{false};
+    // Preview triage counters (2026-12-01): exposed through /task/list so a
+    // slow channel can be attributed to decode cadence, tile render, single
+    // render or status-card generation without attaching a profiler.
+    std::atomic<uint64_t> frames_total_{0};
+    std::atomic<uint64_t> status_cards_{0};
+    std::atomic<uint64_t> tile_renders_{0};
+    std::atomic<uint64_t> single_renders_{0};
+    std::atomic<int64_t> dbg_gap_ms_{0};
+    std::atomic<int64_t> dbg_tile_ms_{0};
+    std::atomic<int64_t> dbg_single_ms_{0};
+    std::atomic<int64_t> dbg_track_ms_{0};
     // Inference demand controls (see constructor).
     // Draw-only person threshold.  Kept at the production 0.8: the runtime
     // deep pass reports no box at all on 测试_17 even at 0.5 while the offline
@@ -5639,6 +5902,14 @@ private:
     std::map<std::string, std::shared_ptr<sail::BMImage>> bar_bm_cache_;
     std::mutex status_text_mu_;
     std::string stream_status_ = "正在连接监控视频流...";
+    // How long without a decoded frame before the channel is treated as really
+    // down (status card).  See start()/status_thread_: 3 s painted cards over
+    // healthy channels whenever the box was busy.
+    int64_t stream_stale_ms_ = [] {
+        const char* e = std::getenv("AIDETECT_STREAM_STALE_MS");
+        const long long v = e ? std::atoll(e) : 0;
+        return v > 0 ? v : 10000LL;
+    }();
     bool rect_warned_ = false;
     bool plate_warned_ = false;
     sail::Decoder* decoder_ = nullptr;
@@ -5652,9 +5923,20 @@ private:
     std::atomic<int64_t> current_frame_ms_{0};
     std::atomic<int64_t> started_ms_{0};
     std::atomic<int64_t> last_stall_restart_ms_{0};
+    std::atomic<int> stall_restart_count_{0};
     std::atomic<bool> high_res_held_{false};
     bool file_source_ = false;
     int file_fps_ = -1;         // local file playback rate (paced decode)
+    // AIDETECT_FILE_MAX_FPS: playback cap for local test files.  Default 10
+    // instead of 0 (=source rate): the 2026-12-05 morning incident showed the
+    // MP4 wall (7x4K + 11x2.5K at 25 fps = ~2.5 Gpix/s) alone is ~2x the VPU
+    // decode budget, which hung the VPU ("VPU is hung") and left 34/36 tasks
+    // stuck in "decoder open: Failed to open codec".  Detection runs at ~3 Hz,
+    // so 10 fps per test file is plenty and leaves headroom for the cameras.
+    double file_max_fps_ = [] {
+        const char* e = std::getenv("AIDETECT_FILE_MAX_FPS");
+        return e ? std::atof(e) : 10.0;
+    }();
     int64_t pace_t0_ms_ = 0;    // pacing anchor for local files
     int64_t paced_frames_ = 0;
     mutable std::mutex stream_err_mu_;

@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 74
-updated: 2026-11-21
+iteration: 90
+updated: 2026-12-05
 commit: -
 -->
 
@@ -541,3 +541,116 @@ commit: -
   画面不一致。这是解码链路差异，不是阈值参数。
 - 待办：需要生产“同帧”对比确认生产 2560 的真实分数；若要追平软解分数，可评估
   检测输入改 BGR/VPP 转换或对 people 加 0.05 实测补偿（参考程序注释里的做法）。
+
+### KI-057 36 路任务集超出本机 VPU 解码预算约 2 倍（预览卡顿的容量根因）
+
+- 2026-12-01 实测（v1.4.12，36 路 running）：7 路 3840×2160/4096×2160 的 MP4 测试
+  通道解码只有 **4.5~6.7fps**，11 路 2560×1440 约 **17fps**（源 25fps）。按像素率
+  估算总解码 ≈ 1.1G pix/s；生产盒子 22 路 704×576/720p 约 220M pix/s。也就是说
+  这台盒子的解码负载是生产的 ~5 倍、约是本机 VPU 能力的 2 倍。
+- 影响：所有设备操作（VPP 缩放/颜色转换、JPEG 编解码）在 36 路解码时比空闲慢
+  3~5 倍（实测 1080p CPU JPEG：空闲 25ms、负载 110~150ms），这是合流只能到
+  7fps、单通道 7fps 的根本原因；不是预览参数问题。
+- 处理建议（按代价从低到高）：
+  1. 8 路 RTSP `.../h264/ch1/main/av_stream` 换子码流 `.../sub/av_stream`
+     （生产就是这么做的；检测输入本来也会缩到 640/832）；
+  2. 4K 测试 MP4 换 1080p 片源，或设 `AIDETECT_FILE_MAX_FPS=8~10` 降播放帧率
+     （画面变慢，但检测节奏只有 ~3Hz，不影响出框）；
+  3. 真要保留全部 4K 主码流，需要换更高规格盒子或多盒子分摊。
+- 不要做的事：靠调低 `AIDETECT_INFER_CONCURRENCY` / 预览分辨率去"优化"——推理闸门
+  实测 `wait_avg=0`，不是推理抢占；降预览分辨率只会牺牲画质。
+
+### KI-058 直接调用 `bmcv_image_jpeg_enc`（JPU）会楔死驱动；部署脚本必须能识别
+
+- 2026-12-01 事故：为把预览编码从 CPU 换到硬件 JPU，`HwJpegEncoder` 在合流线程与
+  任务预览线程各自持 handle 并发调用 `bmcv_image_jpeg_enc`。结果进程变僵尸
+  （`[aidetect] <defunct>`）、9000 端口 LISTEN 但无人 accept、`docker rm -f` 挂起、
+  dmesg `can't get lock, core:0`，`docker stop/restart` 都清不掉，只能
+  `sync; echo b > /proc/sysrq-trigger` 重启整机。
+- 识别特征：`docker ps` 显示容器 Up 但 `ps` 里进程是 `Z`；`ss -lntp` 里 9000 的
+  Recv-Q 很大且无属主；`docker logs` 报 `container is dead or marked for removal`；
+  `/var/log/aidetect-watchdog.log` 出现 `health probe failed`。
+- 恢复步骤（已验证）：`sysrq-b` 重启 → 开机后 `docker ps -a` 里 aidetect 为 `Dead`
+  → `docker rm -f aidetect` → 重新 `docker run`（宿主看门狗有 15 分钟开机保护，
+  必须在 15 分钟内把服务拉起来，否则它会判定整机不健康）。
+- 结论：预览编码保持 `sail::Bmcv::imencode`（CPU）。若将来要用 JPU，必须每编码线程
+  独立 `bm_jpu_jpeg_enc_open` 会话，并做 ≥24h 长跑验证（ADR-106）。
+
+### KI-059 dmabuf fd 数缓慢增长（~27/h），空闲期自动回收兜底
+
+- 现象：进程重启后 dmabuf 425 → 10~20 分钟内约 995（启动期：36 个解码器 + 池化预览缓冲），
+  之后**稳态是平的**：2026-12-02 20:35~20:48 两次 5 分钟采样（无观看 / 持续看合流墙）
+  都在 **998~1027 之间波动、无净增长**；此前 981→1475（~27/h）的增长与
+  **09:00~12:00 的重连风暴（每小时数百次 `file loop reopen failed`/decoder reconnect）
+  和频繁任务重启**同步，属于"解码器反复重建"路径，而不是稳态泄漏。
+  到 1500 会触发看门狗重启。
+- 已排除：合流瓦片直拷（`update_frame` 不分配）、池化预览缓冲（按尺寸分配一次）、
+  状态卡片解码（按指针变化才解码）、JPEG 编码（CPU 路径，无 dmabuf）。最可疑的是
+  **解码器重开/重连路径**（18 路 MP4 每 3~9s 循环重开一次，RTSP/ISC 断流时 `reset_decode`），
+  `sail::Decoder::read_` 每帧 `bm_image_create`，`release()` 只释放 ffmpeg 上下文。
+- 现措施（v1.4.14+）：`AIDETECT_RECYCLE_DMABUF`（默认 0.9×硬阈值 = 1350）+
+  **只在没有预览订阅者时**重启进程（用户无感）；硬阈值 1500 兜底；看门狗硬退出不卡死。
+- 下一步定位：`cat /sys/kernel/debug/dma_buf/bufinfo` 按 size 统计（哪类缓冲在涨），
+  再逐特性开关（只跑 MP4 / 只跑 RTSP / 关预览）测斜率；找到后改对应的释放路径。
+
+### KI-060 满载时 `docker rm -f` 会挂起：安全部署顺序
+
+- 现象：容器里有线程处于 D 状态（VPU/JPU 驱动 ioctl）时，`docker rm -f` 等待进程退出
+  会一直挂着；之后 `docker run` 报 `name is already in use`、`docker rm -f` 报
+  `removal ... already in progress`，服务一直不可用，只能 `sysrq-b` 重启整机。
+  2026-12-02 一天内因此重启 3 次。
+- 安全顺序（推荐写进部署脚本）：
+  1. 通过 API 逐任务 `POST /task/stop`（36 次，JWT），把解码器全部关掉；
+  2. 等 8~10s（让 `sail::Decoder` 析构、驱动 ioctl 返回）；
+  3. `timeout 90 docker rm -f aidetect`；
+  4. `docker run ...`（带 `--log-opt max-size=100m --log-opt max-file=3`）。
+- 兜底：若 `rm -f` 仍超时，**不要**再 `docker run`（必然 name conflict），
+  直接 `sync; echo b > /proc/sysrq-trigger` 重启，开机后 `docker rm -f` 会成功。
+- 相关：宿主看门狗有 15 分钟开机保护（uptime < 900s 不重启整机），所以重启后要在
+  15 分钟内把服务拉起来。
+
+### KI-061 厂商容器的 json 日志会无限增长（aibox-api 一天写 34GB），拖死整个 Web
+
+- 现象（2026-12-03）：`aibox-api` 容器日志 **34.4GB**、`/data` 89%，`/aibox/api/*` 全部超时，
+  页面能开但所有接口卡死。
+- 根因：① 厂商容器创建时**没有配日志轮转**（json-file 默认无上限）；② 上报 worker 遇到
+  非法 `report_address`（DB 里存的是 "1".."18" 这种数字索引）会**永远重试并打整段堆栈**；
+  两者叠加把盘写满、写慢，.NET 控制台日志写锁阻塞后所有请求一起挂住。
+- 已做：删日志 + `--log-opt max-size=50m --log-opt max-file=3` 重建 aibox-api；aidetect 也带
+  轮转（100MB×3）；清空非法 report_address（DB 已备份 `data.db.bak_20261203*`）；
+  清理 ~10GB 孤儿容器日志目录。
+- 注意：**新建/重建任何容器都要带 `--log-opt`**，否则同类事故会复发（nginx 目前日志很小，
+  但也建议下次重建时加上）。查大日志：`sudo du -sh /data/docker/containers/*/*-json.log | sort -rh | head`。
+- 遗留：以后接真实上报服务器时，任务里的"上报地址"必须填**完整 http(s) URL**，
+  且要确认 DNS 可达，否则 worker 会持续重试。
+
+### KI-062 RTSP 走网关后的代价与回退开关
+
+- 现状（2026-12-04 起）：8 路 RTSP 与 ISC 一样走 `ffmpeg -c copy` 网关 + 时间戳包环，
+  目的是告警视频有 5s 前置、PTS 归零。代价是每路多一个 ffmpeg（网关 10→18，CPU +3~5%/路），
+  解码从本地 UDP 读而不是直连相机。
+- 回退：`AIDETECT_DIRECT_DECODE=1`（默认）对 RTSP **不再生效**——RTSP 固定走网关。
+  如确实需要回退到直连（会重新失去 pre-roll、时间轴可能异常），只能改代码把
+  `Task::use_gateway_` 的 rtsp 分支去掉；不建议，宁可接受多几个 ffmpeg。
+- 注意：`--dump-only` 仍是最后一层兜底（包环失败时），它仍可能 rc=134；看到
+  `alarm video failed rc=134` 说明包环本身没起来（查 `alarm packet ring started` 日志）。
+- 参数：改"视频录制时长/回溯比例"会重建包环（正在生成的那一段用旧窗口），无需重启任务。
+
+### KI-063 VPU 硬件卡死只能整机重启复位
+
+- 现象（2026-12-05）：`task exception: VPU is hung. VPU requires a reset!`，dmesg
+  `core:0 inst:0/1: VPU seqinit interrupt wait timeout`；此后每个 `sail::Decoder` 打开都失败
+  （`decoder open: Failed to open codec`），36 路全部 connecting、0 帧。
+- 已做的缓解：`vpu_hung_flag()` 让看门狗第一时间 `stop_all()+_exit(1)`，避免 36 路空转重试
+  和 dmabuf 泄漏；进程重启能重新 `bm_dev` 初始化，但**硬件真的卡死时仍必须整机重启**。
+- 判断方法：`dmesg | grep -i vpu` 出现 `seqinit interrupt wait timeout` +
+  `docker logs aidetect | grep -c 'VPU is hung'` 持续增加 → 直接 `sudo reboot`。
+- 触发条件：VPU 长时间满载解码（本次是 7×4K+11×2.5K 满帧 25fps 的 MP4 测试墙叠加 8 路
+  2.5K RTSP）。不要长时间跑超预算负载；需要压测时用 1080p 素材或限速。
+
+### KI-064 MP4 测试墙的 VPU 预算
+
+- 7 路 4K（8.3Mpix）+ 11 路 2.5K（3.7Mpix）@25fps ≈ **2.5 Gpix/s**，约为 VPU 解码预算的 2 倍；
+  再加 8 路 2.5K RTSP（0.74G）和 ISC，长时间跑会把 VPU 推到卡死。
+- 现在 `AIDETECT_FILE_MAX_FPS=5`（代码默认 10）把 MP4 墙降到 ~0.5G，实测 32 ok / 4 connecting
+  （ISC 外部 500）、dmabuf 936→942 持平。若仍要 25fps 满速压测，请分批或换 1080p 素材。

@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 74
-updated: 2026-11-21
+iteration: 90
+updated: 2026-12-05
 commit: -
 -->
 
@@ -60,6 +60,17 @@ commit: -
 | ADR-083 | 每算法独立节奏 + 每预览帧只缩放一次（对齐 requireScaled） | 2026-11-13 | 生效 |
 | ADR-084 | 检测裁剪改用缩放帧；性能对比必须在任务上量完成后测量 | 2026-11-13 | 生效 |
 | ADR-101 | 反光衣上半身 50% 裁剪 + 0.95 阈值；预览按传入帧缩放；推理输入池化 | 2026-11-21 | 生效 |
+| ADR-105 | 合流瓦片设备内直拷，每帧只 1 次 JPEG 编码 | 2026-12-01 | 生效 |
+| ADR-106 | 预览编码保留 CPU imencode，不直接调 JPU（并发楔死驱动） | 2026-12-01 | 生效 |
+| ADR-107 | 状态卡片 10s 阈值、恢复不画黑帧、无人观看不生成 | 2026-12-01 | 生效 |
+| ADR-108 | 资源看门狗自适应：软阈值+饥饿判定，硬阈值 1.5× | 2026-12-01 | 生效 |
+| ADR-109 | 看门狗 stop_all 放 detach 线程，3s 后硬退出 | 2026-12-02 | 生效 |
+| ADR-110 | 预览用 CPU JPEG 质量 75；JPU 编码两次楔死，默认关闭 | 2026-12-02 | 生效 |
+| ADR-111 | 合流瓦片不做 LK 跟踪，仅单通道跟踪 | 2026-12-02 | 生效 |
+| ADR-112 | 容器必须日志轮转；上报地址只接受绝对 URL | 2026-12-03 | 生效 |
+| ADR-113 | RTSP 也走网关+包环，弃用 --dump-only 兜底 | 2026-12-04 | 生效 |
+| ADR-114 | 录制时长/回溯比例参数化；包环 keep=duration+2s | 2026-12-04 | 生效 |
+| ADR-115 | VPU 卡死回收进程；MP4 限速；网关看门狗退避 | 2026-12-05 | 生效 |
 | ADR-100 | 出框阈值 0.8、行为上半身裁剪、V3 合规蓝头框、看门狗优雅停任务 | 2026-11-21 | 生效 |
 | ADR-099 | 目标框蓝→蓝标签→5s 红框红标签；反光衣整框裁剪；基础框 0.5 / 属性准入 0.8 | 2026-11-20 | 生效 |
 | ADR-098 | 人形按 obj 计分（不乘类别 sigmoid）；deep 模式跑 4 块 0.6 瓦片 | 2026-11-20 | 生效 |
@@ -1618,3 +1629,187 @@ commit: -
 - 代价：前端多一份参数目录，改动参考实现参数时需要同步；历史算法没有统一滑杆目录；
   `crowd_head` 无 DB algo_mode 行暂不显示；DB 的 head_count 行未清理（界面已过滤）。
 - 取代：旧的“参数全部从 tb_algo_config 渲染、无人员底座卡片”的界面实现。
+
+### ADR-105 合流墙瓦片走设备内直拷，不再「JPEG 编码→解码→再编码」
+
+- 日期：2026-12-01（迭代 86）
+- 背景：3×3 合流的旧实现是每个任务把 640×360 瓦片编码成 JPEG，合流线程再解码 9 张、
+  拼到 1080p 画布、再编码一张 —— 一帧合流 18 次 JPEG 往返，全部串行在同一把
+  `jpeg_hw_mutex` 上。2026-12-01 实测：`tileMs` 3.0~4.7s、合流 1.0fps、单通道 2.4fps。
+  生产 `MergeInstance::onChannelImageArrived` 拿的是解码帧而不是 JPEG。
+- 决定：`Task::render_tile_bm()` 直接在设备上渲染 640×360 BGR 瓦片，
+  `Aggregator::update_frame()` 用 `bmcv.image_copy_to` 写进共享 1080p 画布；
+  合流线程每帧只做 1 次 `bmcv.imencode`。状态卡片（断流/重连）仍以 JPEG 提交，
+  带 `is_status` 标记，按指针变化只解码一次并保留到该格出现实时瓦片。
+- 代价：任务与合流线程共用画布，需要 `canvas_m`；画布是唯一真相源，停止任务时要
+  `clear()` 重画「任务未配置」占位。合流帧率仍受 CPU JPEG 编码限制（1080p 约
+  40~105ms/帧，实测 7.2fps）。
+- 取代：ADR-0xx 中「瓦片先 JPEG 再拼图」的旧合流实现（见 PREVIEW_PIPELINE 第 4.5 节历史描述）。
+
+### ADR-106 预览编码继续用 `sail::Bmcv::imencode`（CPU），不直接调 `bmcv_image_jpeg_enc`
+
+- 日期：2026-12-01（迭代 86）
+- 背景：`sail::Bmcv::imencode` 不是硬件编码：`cv::bmcv::toMAT`（整帧 device→CPU）
+  + `cv::imencode`（libjpeg）。`tools/jpeg_probe` 实测（空闲）：1080p CPU 25ms、
+  JPU 18ms；640×360 CPU 10.6ms、JPU 9.8ms；JPU 只接受 YUV420/NV12，BGR 直接送会
+  `rc=6 not support this image format`，必须先 VPP 转 NV12（空闲 1.3ms）。
+- 尝试：改用 `bmcv_image_jpeg_enc`（JPU）——合流 2.9→4.25fps、单通道 2.47→3.35fps。
+  但并发调用（合流线程 + 任务预览线程，各自独立 handle）后 **JPU 驱动楔死**：
+  进程变僵尸、9000 端口 LISTEN 无 accept、`docker rm -f` 挂起、dmesg
+  `can't get lock, core:0`，`docker stop/rm` 都清不掉，只能 `sysrq-b` 重启整机。
+- 决定：回退到 `Bmcv::imencode`（CPU），并在代码里写明原因；硬件编码要做得先为每个
+  编码线程建立独立 `bm_jpu_jpeg_enc_open` 会话、并做长跑（≥24h）验证，否则不值得
+  为 1.4 倍合流帧率冒整机重启的风险。
+- 代价：1080p 预览编码在 36 路解码负载下仍要 40~105ms，是合流 7fps 的上限来源；
+  `AIDETECT_JPEG_QUALITY` 目前无效（libjpeg 默认 95）。
+- 证据：`tools/jpeg_probe.cpp`（保留，可复测）、dmesg/watchdog 日志、
+  `aidetect:v1.4.11` 镜像（失败版本，可回看）。
+
+### ADR-107 状态卡片只在「真的断流」时出现：阈值 10s、恢复不画黑帧、无人观看不生成
+
+- 日期：2026-12-01（迭代 86）
+- 背景：旧逻辑 3s 无帧就推一张黑底「监控视频流状态」并每秒刷新「已断开 Ns」，
+  下一帧到达时再推「监控视频流已恢复」。36 路解码在同一个 VPU 上，负载抖动造成
+  2~10s 帧间隔很常见，于是健康通道被反复画黑帧；恢复帧还把「已恢复」写进
+  `stream_status_`，下次抖动就显示成「监控视频流已恢复 已断开 3s」（用户截图原样）。
+  生产对断流保留最后一帧、不叠加恢复 OSD。
+- 决定：① `AIDETECT_STREAM_STALE_MS` 默认 **10000**；② 恢复只清状态文本并记日志，
+  不再推「已恢复」帧；③ 没有单通道/合流订阅者时不生成状态帧（省掉死通道每秒一次
+  FreeType+JPEG）；④ MP4 循环/多解码重连路径同样不推「已恢复」。
+- 代价：断流后要 10s 才出现状态卡片（生产也是延迟提示）；如果真需要更快提示，
+  调小 `AIDETECT_STREAM_STALE_MS`，但盒子负载高时会把正常抖动也画成断开。
+- 取代：旧的「3s 阈值 + 恢复黑帧」状态机。
+
+### ADR-108 资源看门狗改自适应：软阈值只在"真的饥饿"时重启，硬阈值 1.5 倍
+
+- 日期：2026-12-01（迭代 86，v1.4.13）
+- 背景：`main.cpp` 的资源看门狗原本是「dmabuf fds > 1000 或 RSS > 2000MB 就
+  `stop_all()` + `_exit(0)`」。这条阈值是 2026-11-13 定的，当时 36 路里只有 10~11 路
+  真正出图、dmabuf 稳态 600~660。预览修复后 33 路全部解码，dmabuf 稳态就在
+  **968~1001**，于是看门狗会在健康状态下周期性重启进程 —— 每次重启都会让所有通道
+  断开重连，正是用户报的"任务一直在卡死重启"。
+- 决定：
+  1. 超软阈值（默认 1000）时，只有 `TaskManager::starved_count(60) >= 3`（≥3 路
+     曾经出帧的任务真的 60s 无帧）才重启；否则每 5 分钟打一条 `resource: ... above
+     soft limit ... not restarting`。
+  2. 硬阈值 = 软阈值 × 1.5（默认 1500）时无条件重启，保留对 BM 堆耗尽的保护。
+  3. RSS 阈值（2000MB）保持无条件。
+- 代价：dmabuf 在 1000~1500 之间的"慢性但不致命"增长不会被自动清理，需要看
+  `resource:` 日志；若真的涨到 1500 会重启一次（有短暂断流）。
+- 取代：ADR 中"dmabuf>1000 立即重启"的旧阈值策略（2026-11-13 迭代 40 的决定）。
+
+### ADR-109 资源看门狗：任务清理放 detach 线程，看门狗自身 3s 后硬退出
+
+- 日期：2026-12-02（迭代 87，v1.4.14）
+- 背景：`main.cpp` 看门狗原来在自身上下文里 `manager.stop_all()` 再 `_exit(0)`。
+  2026-12-02 18:04 dmabuf 1505 触发时，`stop_all()` 卡在 VPU 驱动的 D 状态里，
+  `_exit` 永远没执行，而任务已经被停掉、9000 还在 LISTEN → 全通道黑屏 1 小时，
+  只能手动重启。**恢复路径本身成了故障源**。
+- 决定：`stop_all()` 交给 detached 线程做（尽量优雅关解码器、释放 ISC 会话），
+  看门狗最多等 3s，然后 `_exit(1)` 硬退出；`--restart unless-stopped` 会在几秒内
+  拉起新进程。宁可丢一次优雅清理，也不能让看门狗阻塞。
+- 代价：硬退出时解码器可能没走 RTSP TEARDOWN，ISC 会话可能残留几十秒（可接受，
+  远好于整机黑屏）。
+- 取代：ADR-108 中"停任务再重启进程"的顺序（保留其阈值判定）。
+
+### ADR-110 预览 JPEG 用 CPU libjpeg + 显式质量 75；不再尝试 sail/libbmcv 的 JPU 编码
+
+- 日期：2026-12-02（迭代 87，v1.4.17）
+- 背景：合流墙每帧 1080p 编码是 4~5fps 的上限（`sail::Bmcv::imencode` = toMAT 整帧
+  拷回 CPU + libjpeg 默认质量 95，36 路解码时 90~150ms）。生产盒子是
+  `board::create_jpeg_encode` / `JpegEncoderInstance`（libboard_sdk 独立实例，
+  `MJpegInstance::anyWatcher()` 门控），我们用的是 sail/libbmcv。
+- 尝试（两次）：
+  1. 2026-12-01 在多线程里直接调 `bmcv_image_jpeg_enc` → JPU 驱动楔死、盒子重启；
+  2. 2026-12-02 改成**单线程 worker**（一个 handle、串行、2.5s 超时自禁用）后，
+     合流反而 1.44fps、`/health` 5s 超时、worker 段错误（输出 buffer 生命周期 bug），
+     同时 dmesg 出现 `No such IOCTL` / `jpuinfo`，JPU 再次楔死 → 再次 `sysrq-b` 重启。
+- 决定：JPU 路径保留但不启用（`AIDETECT_HW_JPEG`，默认 0，且需同时修掉 worker 的
+  buffer 生命周期问题）；预览/合流一律走 CPU 编码，并把质量显式降到 **75**
+  （`cv::bmcv::toMAT` + `cv::imencode(params)`）：合流帧 690KB→529KB（-23%），
+  编码时间同步下降。`AIDETECT_JPEG_QUALITY` 从"无效"变为真正生效。
+- 代价：q75 有轻微块效应（可调回 90）；合流墙仍在 4~5fps，上限由解码容量决定（KI-057）。
+- 证据：`tools/jpeg_probe.cpp`（空闲 1080p CPU 25ms / JPU 18ms，负载下 CPU 110~150ms）、
+  dmesg 与崩溃回溯（见 PROGRESS 迭代 87）。
+
+### ADR-111 合流墙瓦片不做 LK 跟踪，只有单通道观看者才逐帧跟踪
+
+- 日期：2026-12-02（迭代 87，v1.4.14）
+- 背景：`maybe_preview` 原来对每个被观看的任务都跑 LK 光流（VPP 缩到 960 宽 +
+  BGR 转换 + 前后向 LK，实测 `track_ms` 27~51ms/任务/tick）。合流墙 9 格同时观看时，
+  每秒约 72 次跟踪，和 36 路解码、JPEG 编码抢同一套 VPP/CPU。
+- 决定：只有 `want_single`（有人看单通道）时才跟踪；合流墙直接用最近一次检测快照的框
+  （640x360 瓦片、屏幕上约 426x240，几像素差异不可见）。蓝框（基础人形）仍然画在
+  两种视图上。
+- 代价：合流墙的框在两次检测之间不再"跟着人走"（检测间隔 300~1200ms），
+  单通道画质/跟手性不变。
+
+### ADR-112 所有容器必须带日志轮转；告警上报地址只接受绝对 URL，脏值在 DB 层清理
+
+- 日期：2026-12-03（迭代 88）
+- 背景：`aibox-api` 容器从创建起就没有日志轮转（json-file 无上限）。`tb_task.report_address`
+  里历史脏数据是 "1".."18"（下拉索引被当地址存了），告警继承后 `AlarmReportingWorker`
+  每 5s 重试 10 条并打印整段堆栈，一天写了 **34.4GB**；磁盘 89% 后写入变慢，.NET 同步
+  控制台 logger 的锁被占住，所有请求链路上的日志写阻塞 → 整个 Web API 假死。
+- 决定：
+  1. 所有我们创建/重建的容器一律带 `--log-opt max-size=… --log-opt max-file=…`
+     （aidetect 100MB×3、aibox-api 50MB×3）；重建厂商容器时保持其原配置，只加日志轮转。
+  2. `report_address` 只允许**绝对 http(s) URL**；本机没有可达上报服务时保持为空
+     （worker 的查询会过滤空地址，不再重试）。
+  3. 一次性清理历史脏值：备份 `data.db` 后把任务/告警里非 `http(s)://` 开头的地址清空。
+- 代价：本机不再向外部上报告警（本来也没有可达的上报服务，`shangbao1.com` 无法解析）；
+  将来接入真实上报服务时需按任务重新填写完整 URL。
+- 取代：无（新增约束）。
+
+### ADR-113 RTSP 也走 ffmpeg 网关 + 时间戳包环（不再用 --dump-only 兜底）
+
+- 日期：2026-12-04（迭代 89，v1.4.18/19）
+- 背景：2026-12-04 排查发现 RTSP 通道告警视频缺失 59%（今日 54/91），日志是
+  `alarm video failed rc=134`（SIGABRT）；RTSP 走直连解码，没有本地包环，只能再起
+  `--dump-only` 子进程去 dump，而 sail `Decoder::dump()` 会崩（历史 `free(): invalid pointer`）。
+  能成功的片段也只有后置约 6s，且 MP4 保留相机绝对 PTS（start_time≈70036s，播放器显示 9:25:24）。
+- 决定：`Task` 新增 `use_gateway_ = !file_source_ && (isc:// 或 rtsp://)`。RTSP 与 ISC 一样由
+  `start_gateway()` 建立一条 `ffmpeg -c copy` 上游，fan-out 两路本地 MPEG-TS（解码 + 包环）；
+  本地 MP4 仍直连解码（不产生告警）。`AIDETECT_DIRECT_DECODE=0` 仍是"全部走网关"的开关。
+- 代价：每路 RTSP 多一个 `-c copy` ffmpeg（实测 CPU +3~5%/路，网关从 10 个增到 18 个）；
+  解码从本地 UDP 读（与 ISC 相同路径，已验证）。
+- 效果：RTSP 片段 `start_time=0 / 9.96s / 250 帧`，告警图片位于片段中间（±1s），
+  不再出现 rc=134 与 9 小时时间轴；`--dump-only` 只作为极端兜底。
+- 取代：ADR 中"非 ISC 源直连解码"的决定（该决定只是为了省 ffmpeg 进程，代价是丢掉了告警前置缓冲）。
+
+### ADR-114 录制窗口参数化（时长×回溯比例）并把包环保留时长改成 duration+2s
+
+- 日期：2026-12-04（迭代 89）
+- 背景：生产用全局 `VideoRecordSec=10` + `VideoRecordPrefix=0.5`（前5/后5，见 table_preference），
+  我们原来把 5s 前/后写死在 `start_recorder/clip_recorder/save_alarm`。
+- 决定：① `Task::set_recording_params(duration, ratio)`，`pre=round(duration*ratio)`、
+  `post=duration-pre`，所有出片段的地方共用；② 参数放在现成的"参数配置"页（通用
+  `tb_param_config` 表，不新增前端）：`AlarmVideoDurationSeconds`（改名 视频录制时长（秒），5~30）
+  + 新增 `VideoRecordPrefix`（录制视频回溯比例，0~1，默认 0.5）；③ `TaskManager` 每 30s 拉
+  `GetParamConfigPage` 热更新；④ **包环保留时长 = pre + post + 2s**（margin=post+2）：
+  原来 margin 固定 5s，ratio=0.3 时等待 7s post 期间 3s 的 pre-roll 被挤出，片段只有 8s。
+- 代价：包环内存略增（10s→12s 的编码包，2.5K 约 +0.5MB/路）；改参数会重建包环
+  （正在生成的那一段仍用旧窗口）。
+- 验证：ratio=0.3 → 片段 9.96s，告警图在第 3 秒；ratio=0.5 → 告警图在第 5 秒（±1s）。
+
+### ADR-115 VPU 卡死必须回收进程；MP4 测试通道解码限速；网关看门狗指数退避
+
+- 日期：2026-12-05（迭代 90，v1.4.20/21）
+- 背景：12-05 早间 36 路全部 connecting、0 帧。日志 45 次 `VPU is hung. VPU requires a
+  reset!`，dmesg `VPU seqinit interrupt wait timeout`；进程重启清不掉，整机重启后立刻恢复。
+  触发负载是 MP4 测试墙（7×4K+11×2.5K @25fps ≈ 2.5G pix/s，约 2× VPU 预算）+ 8×2.5K RTSP。
+  卡死后 36 路无限重试（7 分钟 1102 次 `Failed to open codec`、816 次 frame watchdog），
+  每次重开 decoder 漏 dmabuf，dmabuf 50 分钟从 635 涨到 1366 → 回收 → 全通道重连。
+- 决定：
+  1. **VPU 卡死检测**：`common.hpp::vpu_hung_flag()`，Task 捕获 "VPU is hung" 置位；
+     资源看门狗 30s 内发现即 `stop_all()+_exit(1)`（docker 拉起），不再让任务空转重试。
+     注意：这个标志只能让新进程重新初始化，硬件仍卡死时要整机重启（写进 KI-063）。
+  2. **MP4 解码限速**：`AIDETECT_FILE_MAX_FPS` 代码默认 10（原 0=源帧率），本次部署设 5；
+     检测约 3Hz，测试通道 5fps 足够，4K 墙负载降到 ~1/5。
+  3. **frame watchdog 指数退避**：网关重启间隔 60s→120s→240s→480s（上限 600s），
+     收到帧立即复位 60s；避免上游已死（ISC 500）的通道每分钟重建 decoder，把 dmabuf 转速
+     从 +14/min 压到 ~+0.6/min。
+- 代价：死通道恢复最慢要等 10 分钟（可接受，UI 会持续显示重连状态）；MP4 测试通道预览变"卡"
+  （5fps），但检测/告警不受影响。
+- 运维：`nginx` 容器必须带 `--restart unless-stopped`（原来没有，整机重启后容器消失、
+  Web 80 全挂、aidetect 连不上后端一个任务都起不来）。

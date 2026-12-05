@@ -451,3 +451,109 @@ OsdConfig / EnableOsdRender / board::render::draw_text_t / osd_on_frame
   `preview render` 0 条、`preview path` 0 条 —— 没人看不编码，但检测照常。
 - 推论：合流墙有人看时，九个任务会按需出 640×360 瓦片（等价生产的 MergeInstance），
   这是“有人在看”的场景，不影响检测链路。
+## 21. 2026-12-01 合流墙「反复断开重连/极卡」：瓦片设备直拷 + 状态卡片策略（迭代 86）
+
+### 21.1 现象与实测
+
+用户截图：多路通道显示几秒就变成黑底「监控视频流状态 / 监控视频流已恢复」，
+MP4 测试通道同样反复，画面极卡。现场（v1.4.8，36 路 running）：
+
+| 指标 | 值 |
+|---|---|
+| 合流 `all_4` WebSocket 帧率 | **1.0~1.1 fps** |
+| 单通道 2560×1440 帧率 | **2.4 fps** |
+| `agg` 每帧 `compose_ms` / `enc_ms` | 300~1294 / 85~159 ms |
+| 任务 `tileMs`（640×360 瓦片渲染） | **3000~4700 ms** |
+| 单通道 `render_ms` | 130~350 ms |
+| 状态卡片 | 抖动 >3s 即画「已断开」，下一帧再画「已恢复」 |
+
+### 21.2 根因链
+
+1. **一帧合流 18 次 JPEG 往返**：9 个任务各编码一张 640×360 JPEG，合流线程再
+   `bmcv.imdecode` 9 张、拼到 1080p、再编码 1 张。
+2. **`sail::Bmcv::imencode` 不是硬件编码**：实现是
+   `cv::bmcv::toMAT`（整帧 device→CPU 拷贝）+ `cv::imencode`（CPU libjpeg）。
+   `tools/jpeg_probe` 实测：1080p 空闲 25ms / 36 路解码时 110~150ms；
+   640×360 空闲 10.6ms / 负载 100ms+。
+3. 这些调用都串行在全局 `jpeg_hw_mutex` 上 → 合流线程长时间持锁 → 任务侧瓦片
+   编码排队 3~4.7s → 合流 1fps。**这是"资源分配问题"的真实形态：不是 CPU 打满，
+   而是设备调用 + 一把大锁的排队。**
+4. 解码在负载下出现 2~10s 帧间隔，旧状态机 **3s 无帧就画黑底状态帧**，恢复时再画
+   「已恢复」黑帧，并把「已恢复」写进状态文本 → 下次抖动显示成
+   「监控视频流已恢复 已断开 3s」——就是用户截图那一帧。
+
+### 21.3 修复
+
+- **生产依据**（本地只读副本 `.work/libEdgeSystem_prod.so` 字符串核对，未登录/未改动
+  生产盒子）：`MergeInstance`（47）/`onChannelImageArrived`/`DecodeInstance`（93）/
+  `JpegEncoderInstance`（51）/`MJpegInstance` 的 `anyWatcher`/`create_jpeg_encode`/
+  `onYuvDataArrived`/`frameToJpegByCpu` 均存在——即生产是"解码帧进 MergeInstance 拼
+  画布 + 有观看者才开 JPEG 编码 + 硬件 encode（CPU 编码只用于告警图）"，与本次改法一致。
+- **瓦片设备直拷**（`Aggregator::update_frame` + `Task::render_tile_bm`）：
+  对齐生产 `MergeInstance::onChannelImageArrived`，任务把 640×360 BGR 瓦片
+  `bmcv.image_copy_to` 进共享 1080p 画布；合流线程每帧只 1 次 `bmcv.imencode`。
+  状态卡片仍以 JPEG 提交（带 `is_status`），按指针变化只解码一次。
+- **状态卡片策略**：`AIDETECT_STREAM_STALE_MS` 默认 10s；恢复只清状态文本、
+  不画黑帧；无人观看不生成状态帧（对齐生产 `MJpegInstance::anyWatcher()`）。
+- **单通道**：去掉 `maybe_preview` 之后又一次同尺寸 VPP 缩放；缩放/BGR 缓冲池化。
+- **可选限速**：`AIDETECT_FILE_MAX_FPS`（默认 0 = 源帧率）用于压低 4K 测试片源
+  的播放/解码帧率。
+- **资源看门狗自适应**：36 路真解码后 dmabuf 稳态 950~1000，旧阈值「>1000 就重启
+  进程」会在健康时周期性断全部通道；改为软阈值 + 饥饿判定（≥3 路 60s 无帧），
+  硬阈值 1.5×（1500）才无条件重启（ADR-108）。
+
+### 21.4 结果（v1.4.12）
+
+| 指标 | 修复前 | 修复后 |
+|---|---|---|
+| 合流 `all_4` | 1.0~1.1 fps | **7.2 fps（峰值 9）** |
+| 合流 `enc_ms` | 85~159 ms | 41~105 ms |
+| 单通道 2560×1440 | 2.4 fps | **6.9 fps** |
+| 单通道 `render_ms` | 130~350 ms | 21~67 ms |
+| 误报「已断开/已恢复」 | 频繁 | 仅真断流（ISC 上游 500）出现 |
+
+视觉证据：`docs/assets/preview_merge_fixed_20261201.jpg`（9 格全部真画面）、
+`docs/assets/preview_single_2560_fixed_20261201.jpg`（2.5K 底部彩条消失）。
+
+### 21.5 仍然存在的上限
+
+合流 7fps 仍低于生产 8.7~9.2fps，原因是解码容量（KI-057）：本机 7 路 4K + 11 路
+2.5K ≈ 1.1G pix/s，约为 VPU 能力 2 倍；生产是 22 路 704×576/720p（约 220M pix/s）。
+**想再往上，必须降解码像素率（子码流 / 1080p 片源 / `AIDETECT_FILE_MAX_FPS`），
+而不是继续调预览参数。**
+## 22. 2026-12-02 稳定性加固：看门狗不再卡死、空闲期回收、合流不跟踪、JPEG q75
+
+### 22.1 事故：看门狗清理任务时卡死 → 全通道黑屏
+
+dmabuf 涨到 1505 越过硬阈值，看门狗执行 `stop_all()` 时该调用卡在 VPU 驱动（进程出现
+D 状态线程），`_exit` 没执行，任务已全停但 9000 仍在 LISTEN：所有通道黑屏 1 小时，
+只能手动重启容器。**恢复路径本身成了故障源。**
+
+修复（v1.4.14）：`stop_all()` 放 detached 线程，看门狗最多等 3s 后 `_exit(1)` 硬退出，
+交给 `--restart unless-stopped` 拉起；另加"空闲期回收"：dmabuf > 1350 且没有预览订阅者
+时主动重启（用户无感），避免工作时段撞 1500。
+
+### 22.2 合流墙不做 LK 跟踪
+
+只有单通道观看者才逐帧跟踪；640x360 瓦片（屏幕约 426x240）直接用最近检测快照的框。
+省掉每任务每 tick 的 2 次 VPP + 2 次 LK（实测 27~51ms），把硬件让给解码与编码。
+
+### 22.3 预览 JPEG 质量（2026-12-04 起 70）
+
+`sail::Bmcv::imencode` 固定 libjpeg 默认 95。改为 `cv::bmcv::toMAT` +
+`cv::imencode(IMWRITE_JPEG_QUALITY=70)`（`AIDETECT_JPEG_QUALITY` 可调）：
+合流帧 690KB(q95) → 529KB(q75) → **484KB(q70)**，编码时间同步下降，带宽明显减小。
+
+### 22.4 硬件 JPU 编码：两次楔死，默认关闭
+
+单线程 worker（`HwJpegWorker`）仍然在第二次尝试中楔死 JPU 驱动并触发整机重启；
+生产用的是 libboard_sdk 的 `create_jpeg_encode`（独立 encoder 实例），不是
+sail/libbmcv 的 `bmcv_image_jpeg_enc`。保留 `AIDETECT_HW_JPEG` 开关但默认 0（ADR-110）。
+
+### 22.5 当前实测（v1.4.17）
+
+36 running（31 ok / 5 connecting ISC 上游）、18 路 MP4 全 ok、8 路 RTSP 全 ok；
+合流 `all_4` 暖机后 **4.7~9fps**（5.5 分钟连续观看 1543 帧 = 4.68fps 均值，末段 8~9fps）、
+`statusCards=0`、健康检查 1~50ms、`RestartCount=0`；合流 511~537KB/帧（q75）；
+**dmabuf 稳态 998~1027 无净增长**（无观看与持续观看合流各测 5 分钟，见 KI-059）。
+剩余帧率上限仍是解码容量（KI-057）。

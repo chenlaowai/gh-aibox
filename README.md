@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 85
-updated: 2026-12-01
+iteration: 90
+updated: 2026-12-05
 commit: -
 -->
 
@@ -10,6 +10,72 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-05 修复（五十四，v1.4.20/21）**：早间 RTSP/MP4 全部"重连"事故处理。
+  根因是 **VPU 硬件卡死**（dmesg `VPU seqinit interrupt wait timeout`，只有整机重启能清）
+  + **MP4 测试墙 7×4K + 11×2.5K 满帧 25fps ≈ 2.5G pix/s（约 2 倍 VPU 预算）**；
+  卡死后 36 路无限重试（7 分钟 1102 次 `Failed to open codec`、816 次网关重启），
+  每次重开 decoder 漏 dmabuf，dmabuf 50 分钟从 635 涨到 1366 → 进程回收 → 全通道重连。
+  修复：① MP4 解码限速 `AIDETECT_FILE_MAX_FPS=5`（代码默认改为 10，实测每路 5fps）；
+  ② 捕获 "VPU is hung" 立即 `stop_all()+_exit(1)` 由 docker 拉起，不再让 36 路空转重试；
+  ③ frame watchdog 重启网关退避 60s→120s→240s→480s（收到帧即复位）；
+  ④ 整机重启清 VPU；⑤ 重建 nginx 容器并加 `--restart unless-stopped`
+  （原来没有策略，重启后容器消失、Web 全挂、aidetect 连不上后端）。
+  复测：32 ok / 4 connecting（ISC 上游 500，外部）、dmabuf 936→942 基本持平、
+  `VPU is hung` 0 次、合流预览 9.4fps、Web 200。
+
+- **2026-12-04 功能（五十三）**：RTSP 告警视频修复 + 录制参数化 + JPEG 质量 70（v1.4.19）。
+  ① **8 路 RTSP 改走"ffmpeg 网关 + 时间戳包环"**（`use_gateway_`：ISC 和 RTSP 都走网关，
+  本地 MP4 仍直连）：告警片段从"6s、start_time≈70036s、图片偏后、`--dump-only` 经常
+  rc=134(SIGABRT) 无视频"变为 **start_time=0 / 9.96s / 250 帧 / 图片正好在中间（±1s）**；
+  ② **录制窗口参数化**：`Task::set_recording_params()`，`pre=round(时长×比例)`、
+  `post=时长-pre`；包环保留时长改为 `pre+post+2s`（原先 ratio=0.3 时 pre-roll 会被裁掉、
+  片段只有 8s）；③ 参数配置页复用通用表：新增「录制视频回溯比例」`VideoRecordPrefix`=0.5，
+  原「告警视频时长」改为「视频录制时长（秒）」5~30s；aidetect 每 30s 拉
+  `/aibox/api/ParamConfig/GetParamConfigPage` 热更新所有任务（实测 0.3→pre3/post7、0.5→pre5/post5）；
+  ④ 预览 JPEG 质量 75→**70**（合流单帧 529KB→**484KB**，q95 时 690KB）。
+  实测：36 running（32 ok/4 connecting ISC 上游）、RTSP 8 路全部 `gateway+ring`、无
+  `alarm video failed`、`/health` 1.4ms。
+- **2026-12-03 修复（五十二）**：整个 Web 端卡死 = **aibox-api 容器日志被告警上报刷到 34.4GB**。
+  `tb_task.report_address` 里存的是数字（"1"…"18"，87 个任务）而不是 URL（历史脏数据），
+  告警继承后 `AlarmReportingWorker` 每 5s 拿 10 条去 `PostAsync("1")`，永远抛
+  "invalid request URI" 并重试（9,670 条告警），异常堆栈把 json 日志写到 34.4GB、`/data` 89%；
+  磁盘变慢后 .NET 控制台日志写锁阻塞 → **所有打日志的接口挂住**，Web 整体假死。
+  处理：删 34.4GB 日志（89%→56%）→ 用原配置**重建 aibox-api 并加日志轮转 50MB×3** →
+  备份 DB 后清空非法 `report_address`（任务 87 条 + 告警全部，含解析不了的 shangbao1.com）→
+  上报 worker 无待办，**日志增长 0 B/20s**；另删除 ~10GB 孤儿容器日志，`/data` 降到 **46%**。
+  验证：页面 200/2.3ms、登录 POST 200/325ms、`/aibox/api/Task/GetTaskPage` 带 token
+  返回 `totalCount=55`、无 token 401/7ms。aidetect 15:59 触发过一次设计的"空闲期回收"
+  （dmabuf 1351），非崩溃。
+- **2026-12-02 修复（五十一）**：MP4 通道再次黑屏的根因是**资源看门狗卡死**（v1.4.17）。
+  18:04 dmabuf 涨到 1505 越过硬阈值，看门狗调用 `stop_all()` 清理任务时卡在 VPU 驱动里
+  （进程 2 个 D 状态线程、9000 还 LISTEN、任务已全停）→ 所有通道黑屏，只能手动重启。
+  dmabuf 实测：重启后 425 → 10 分钟 ~995（启动期）→ 次日 18:00 1475（约 **27/h**，
+  有人看预览时更快）；09:00~12:00 `file loop reopen failed` 每小时 106~845 次，
+  就是 MP4 黑屏的直接证据（BM 资源吃紧后解码器重开失败）。
+  修复：① 看门狗 `stop_all()` 改 detach + **3s 后硬 `_exit(1)`**，绝不自阻塞；
+  ② 新增空闲期主动回收（`AIDETECT_RECYCLE_DMABUF` 默认 1350，无订阅者才重启，用户无感）；
+  ③ 合流墙不再跑 LK 跟踪（只在单通道观看时跟踪，省 2 次 VPP + 2 次 LK/任务/tick）；
+  ④ JPEG 质量显式 75（合流帧 690KB→529KB，-23%）；⑤ 容器日志轮转 100MB×3
+  （旧容器 20h 写了 1.27GB）。硬件 JPU 编码二次尝试（单线程 worker）仍然楔死驱动并
+  触发一次重启，已回滚并默认关闭（生产用的是 libboard_sdk 的 `create_jpeg_encode`，
+  不是 sail/libbmcv 的 JPU，见 ADR-110）。实测：36 running（31 ok / 5 connecting ISC 上游）、
+  18 路 MP4 全 ok、合流 4.7~9fps（暖机后；5.5 分钟连续观看 4.68fps 均值）、`statusCards=0`、健康 1~50ms、`RestartCount=0`、dmabuf 稳态 998~1027 无净增长。
+- **2026-12-01 修复（五十）**：实时预览「反复断开重连/极卡」根因修复（v1.4.13）。
+  现场实测：合流 **1.0fps**、单通道 2.4fps、`tileMs` 3.0~4.7s；根因是每块 640x360
+  合流瓦片都要 JPEG 编码、合流线程再解码 9 张再编码（一帧 18 次 JPEG 往返），而
+  `sail::Bmcv::imencode` 实际是「toMAT 整帧拷回 CPU + libjpeg」，在 36 路解码负载下
+  1080p 要 110~150ms，且全部串行在一把 `jpeg_hw_mutex` 上 → 瓦片排队 3~4.7s、
+  合流 1fps；解码偶发 2~10s 帧间隔时，状态机 3s 就画黑底「已断开」、恢复再画
+  「已恢复」黑帧，就是用户看到的"没几秒就断开重连"。修复：① 合流瓦片改**设备内
+  直拷**（对齐生产 `MergeInstance`，合流每帧只 1 次 JPEG 编码）；② 状态卡片阈值
+  3s→**10s**（`AIDETECT_STREAM_STALE_MS`）、恢复不再画黑帧、无人观看不生成状态帧；
+  ③ 单通道去掉重复缩放并把缩放/BGR 缓冲池化；④ 资源看门狗从「dmabuf>1000 直接重启
+  进程」改为**自适应**（软阈值只在真饥饿时重启、硬阈值 1.5× 才无条件重启），否则
+  36 路真解码后 dmabuf 稳态就在 950~1000，健康状态下也会周期性把全部通道断开重连。
+  实测合流 **7.2fps**（峰值 9；10 分钟长跑 5.49fps 稳定、无黑帧）、单通道 2560x1440
+  **6.9fps**（`render_ms` 21~67ms）、2.5K 底部彩条消失、RSS 1.43GB→655MB。
+  失败尝试：直接用 `bmcv_image_jpeg_enc`（硬件 JPU）并发调用会楔死 JPU 驱动
+  （僵尸进程 + 9000 无 accept + 只能重启盒子），已回滚（ADR-106）。
 - **2026-12-01 功能（四十九）**：任务算法配置界面重构为 aibox-model-web 风格（v1.4.8）。
   编辑任务页改为：顶部固定「人员底座」专栏（人员检测阈值/大分辨率人员检测/最多裁剪人数/
   检测间隔），下面每个算法一张专栏卡片（启用开关 + minor + 模型说明 + 可折叠参数）；
@@ -347,6 +413,11 @@ commit: -
 
 ## 下一步
 
+0. **VPU 解码预算（KI-057，最高优先）**：当前 36 路里 7 路 4K + 11 路 2.5K，实测
+   解码约 1.1G pix/s，约为本机 VPU 能力的 2 倍；生产盒子是 22 路 704x576/720p
+   子码流（约 220M pix/s）。要追平生产预览（8.7~9.2fps）建议：把 8 路 RTSP
+   `.../h264/ch1/main/av_stream` 换成子码流 `.../sub/av_stream`，4K 测试 MP4
+   换成 1080p 或按 `AIDETECT_FILE_MAX_FPS` 限速；不要靠调预览参数硬扛。
 1. 推理闸门并发默认 2：15 任务下 2 与 4 实测无差别（`wait_avg=0`、`peak_pending≤4`），
    30 路以上再复测；
 2. 底层属性算法仍约 1s 一次、远小目标的人形框本身偏大；下一步用更紧的人形框裁剪或

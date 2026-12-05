@@ -118,3 +118,12 @@ target_link_libraries(people_path_probe PRIVATE
 set_target_properties(people_path_probe PROPERTIES
     BUILD_RPATH "${SAIL_HOME}/lib;${LIBSOPHON_HOME}/lib;${OPENCV_HOME}/lib"
     INSTALL_RPATH "${SAIL_HOME}/lib;${LIBSOPHON_HOME}/lib;${OPENCV_HOME}/lib")
+add_executable(jpeg_probe tools/jpeg_probe.cpp)
+target_compile_definitions(jpeg_probe PRIVATE USE_BMCV=1 USE_OPENCV=1)
+target_link_libraries(jpeg_probe PRIVATE
+    sail bmcv bmrt bmlib yuv bmjpuapi bmjpulite
+    opencv_core opencv_imgproc opencv_imgcodecs opencv_videoio opencv_highgui
+    Boost::system OpenSSL::SSL OpenSSL::Crypto Threads::Threads dl)
+set_target_properties(jpeg_probe PROPERTIES
+    BUILD_RPATH "${SAIL_HOME}/lib;${LIBSOPHON_HOME}/lib;${OPENCV_HOME}/lib"
+    INSTALL_RPATH "${SAIL_HOME}/lib;${LIBSOPHON_HOME}/lib;${OPENCV_HOME}/lib")
