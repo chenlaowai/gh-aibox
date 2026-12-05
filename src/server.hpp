@@ -1110,21 +1110,52 @@ public:
                     std::getenv("AIDETECT_STUCK_TASK_MS")
                         ? std::atoll(std::getenv("AIDETECT_STUCK_TASK_MS"))
                         : 900000;
+                // Only a *wedged decode thread* justifies a rebuild.  A stream
+                // that simply stops delivering frames is handled by the gateway
+                // watchdog + soft reconnect (read() has a 5s timeout, the
+                // decoder is kept); rebuilding the task there only leaked a new
+                // decoder (~40 dmabuf fds) and never recovered a dead upstream.
                 const bool wedged = kv.second->lastProgressAgeMs() > stuck_ms;
-                if (!kv.second->everFrame() && !wedged) continue;
-                int64_t age =
-                    wedged ? kv.second->lastProgressAgeMs()
-                           : kv.second->lastFrameAgeMs();
+                if (!wedged) continue;
+                const int64_t age = kv.second->lastProgressAgeMs();
                 if (age < threshold_ms) continue;
                 auto it = last_supervisor_restart_ms_.find(kv.first);
+                // Escalating per-task backoff: 10 min, 20, 40, 80 min ... and
+                // after 3 fruitless rebuilds stop rebuilding this channel at
+                // all (its gateway watchdog keeps retrying every <=10 min and
+                // picks the stream up when it comes back).  A rebuild allocates
+                // a new sail::Decoder whose dmabuf fds libsail never returns;
+                // 2026-12-05 showed one flaky ISC camera rebuilt every ~20 min
+                // was responsible for the whole 2.5/min dmabuf climb.
+                int fails = 0;
+                auto fit = supervisor_fails_.find(kv.first);
+                if (fit != supervisor_fails_.end()) fails = fit->second;
+                if (fails >= 1) continue;
+                const int64_t task_backoff = backoff_ms << std::min(fails, 3);
                 if (it != last_supervisor_restart_ms_.end() &&
-                    now - it->second < backoff_ms)
+                    now - it->second < task_backoff)
                     continue;
                 if (age > worst.second) worst = {kv.first, age};
             }
             if (worst.first.empty()) return;
             last_supervisor_action_ms_ = now;
             last_supervisor_restart_ms_[worst.first] = now;
+            // Reset the escalation only after a task has been healthy for a
+            // sustained 10 minutes.  A flapping channel that shows a few frames
+            // and stalls again must NOT reset its counter, otherwise it would be
+            // rebuilt forever (each rebuild leaks ~40 dmabuf fds).
+            for (auto& kv : tasks_) {
+                if (kv.second->lastFrameAgeMs() < 30000) {
+                    auto hs = supervisor_healthy_since_.find(kv.first);
+                    if (hs == supervisor_healthy_since_.end())
+                        supervisor_healthy_since_[kv.first] = now;
+                    else if (now - hs->second > 600000)
+                        supervisor_fails_.erase(kv.first);
+                } else {
+                    supervisor_healthy_since_.erase(kv.first);
+                }
+            }
+            ++supervisor_fails_[worst.first];
         }
         log_warn("stream supervisor: " + worst.first + " no frame for " +
                  std::to_string(worst.second) + "ms, restarting task");
@@ -1282,6 +1313,12 @@ private:
     std::mutex probe_mu_;
     std::map<std::string, ProbeEntry> probe_cache_;
     std::map<std::string, int64_t> last_supervisor_restart_ms_;
+    // Consecutive fruitless stream-supervisor rebuilds per task (see
+    // supervise_stalled_tasks): after 3, the task is left alone.
+    std::map<std::string, int> supervisor_fails_;
+    // When a task started delivering frames continuously (see the 10-minute
+    // healthy window that resets supervisor_fails_).
+    std::map<std::string, int64_t> supervisor_healthy_since_;
     int64_t last_supervisor_action_ms_ = 0;
     // 参数配置: 视频录制时长 / 回溯比例 (production VideoRecordSec/Prefix).
     std::atomic<int> rec_duration_s_{10};

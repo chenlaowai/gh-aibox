@@ -1,11 +1,46 @@
 <!-- pm:meta
-iteration: 90
+iteration: 91
 updated: 2026-12-05
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 91 — 2026-12-05 — dmabuf 零增长改造：软重连保 decoder、supervisor 退避、预览池固定尺寸
+
+- **背景**：12-05 实测 dmabuf 在安静时 ~1.6/min、死通道被 supervisor 重建一次 +~40~100 个；
+  根因是每次 `sail::Decoder` 构造分配一整套 VPU 缓冲、销毁时 libsail 不全部归还。
+  生产靠"每通道一个常驻 decode 实例 + 固定池，从不重建"做到 39 小时不涨。
+- **改动（三件事 + 两个配套）**：
+  1. **死流不重建**：`supervise_stalled_tasks()` 只在**解码线程真的卡死**
+     （`lastProgressAgeMs() > 900s`）时才重建任务——单纯"断流/上游 500"由网关看门狗 +
+     软重连处理，不再整任务重建；另加**每任务指数退避**（10→20→40 分钟）、
+     "连续 2 次重建仍无帧就不再重建"、以及"连续健康 10 分钟才重置计数"
+     （防止抖动通道反复触发重建）。另外 `read()` 返回错误也算"线程有进展"
+     （`last_progress_ms_` 更新），只有真正卡在 `read()` 里 900s 不动才会被重建。
+  2. **软重连（decoder 不重建）**：`stop_gateway(bool keep_ports)` + `reuse_gateway_ports_`
+     让网关重启复用同一对本地 UDP 端口，`start_gateway()` 复用端口并跳过"探测绑定"
+     （decoder 已占着该端口，探测必然 EADDRINUSE）；重连路径在 `decoder_holder` 仍在、
+     非 async-dump、且连续软重连 <2 次时**保留 decoder**，只重启 ffmpeg 网关；
+     第 3 次或 decoder 已失效才重建（回滚点清晰）。
+  3. **udp 输入读超时**：网关输出 URL 增加 `timeout=5000000`（5s），网关被杀后 `read()`
+     5 秒返回，解码线程能自己走软重连，不再等 120s 的 supervisor 整任务重建。
+  4. **预览池固定尺寸**：`pv_bgr_`/`pv_scaled_` 改为按 `(format,size)` 键的
+     `pv_bgr_pool_`/`pv_scaled_pool_`，合流瓦片(640×360)/720p/1080p 之间切换不再重建 BMImage。
+- **验证**（v1.4.30，10.10.206.25，18:17~18:37 稳态，36 路）：
+  - dmabuf **929 → 931 → 921 → 927 → 910 → 917 → 922 → 922 → 909**（20 分钟净 -20，
+    折算 ≤ 个位数/小时；改动前基线 +1.6~10/min）。
+  - 0 `VPU is hung`、0 `Failed to open codec`、0 stream supervisor 重建；
+    软重连日志 `decoder kept, gateway restarted on same udp ports` 正常出现。
+  - 预览合流 9.1fps（q70，295KB），与改动前持平。
+  - 迭代过程：v1.4.22 supervisor 跳过上游死流 → v1.4.23 软重连+UDP 端口复用 →
+    v1.4.24 udp 读超时 5s → v1.4.25 supervisor 指数退避 → v1.4.26 上限 2 次 →
+    v1.4.27 健康 10 分钟才重置计数 → v1.4.28 只重建"线程真卡死" →
+    v1.4.29 read 返回失败也算进展 → **v1.4.30 每通道每轮最多重建 1 次（最终版）**。
+- **插曲**：14:09 左右主机发生一次**非本项目看门狗**触发的重启（日志无
+  `recycling/hard limit`），导致第一轮 2 小时观测中断；重启后 v1.4.25~30 继续观测。
+- **可回滚**：软重连由 `soft_reconnects_ < 2` 控制，去掉即回到"每次重建"；
+  supervisor 退避/上限只影响重启节奏；预览池只改分配方式，不改渲染。
 ### 迭代 90 — 2026-12-05 — 早间 RTSP/MP4 全部"重连"事故：VPU 硬件卡死 + MP4 4K 满帧解码 → 限速/自动回收/看门狗退避
 
 - **现象**：12-05 10:00 左右实时预览里 RTSP 与 MP4 测试通道全部显示"正在连接/重连"；

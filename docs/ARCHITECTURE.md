@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 89
-updated: 2026-12-04
+iteration: 91
+updated: 2026-12-05
 commit: -
 -->
 
@@ -89,6 +89,7 @@ env/sdk/
 - `model.hpp`：`ModelSpec` 注册表（reflectivejacket/reflectivejacket_sky/safetyhelmet/lifejacket/cigarette/person/people/people_big/vest/helmet/helmet_v3/smoking_call/boat_life_jacket/people_gather/crowd_head）；`head`/`head_count`（人数监控）已于 2026-12-01 删除，不要再加；`ModelInstance` 支持多输出；`ModelScheduler` 按 busy 选实例、按 `AIDETECT_MAX_INSTANCES` 扩容。**推理准入是 FIFO 票据闸门**：`enter_queue()` 按到达顺序放行、最多 `AIDETECT_INFER_CONCURRENCY`（默认 2）个并发，取代原全局 `infer_mu_`（ADR-079）；每模型实例池 `max(1, 并发/2)`，避免同模型任务挤在一个 engine 锁上。`AIDETECT_PROFILE`（或容器内 `/tmp/aidetect_profile`）打开每模型 `n/avg/wait_avg/max/peak_pending` 统计，用来区分“等锁”和“TPU 计算”。
 - `isc.hpp`：`isc://` 解析（protocol/transcode/videotype/https/streamType）、HMAC-SHA256 签名、HTTPS POST、`data.url` 提取；按生产参数请求 Artemis，断流重连重新 resolve；206.68 到 ISC 的网络仍被 ACL 拒绝，当前用 `.25` 的 443/554 转发。
 - `task.hpp`：一个任务一个线程；`sail::Decoder` 读 RTSP/本地文件（ISC 先解析）；多模型循环；YOLOv11/DamoYOLO 两套后处理/NMS/ROI；**按需预览**（`preview_target` 1080p 只缩不放、`preview_due` 令牌桶真 10fps、`render_preview_fast` VPP+矩形+中文 plate+JPU、`render_tile_fast` 合流瓦片）；预览编码在独立 `preview_thread_`，解码线程只 PUSH 最新帧（worker busy 时丢帧），避免 9 路串行 JPEG 阻塞解码造成合流慢动作；推理队列改为 `InferJob{img,frame_ts}` 且只保留最新帧，`dets_ms_=frame_ts`；预览用“帧时间 + 轨迹历史”绑定：`PreviewTrack` 保存 `(ts,box)`，新检测按 `dets_ts` 找轨迹当时的姿态并只修正增量，帧间用 LK（960 宽、VPU 预缩放）+ 内框模板匹配推进，属性框漏检时用全帧人员框重锚，框中心离开 ROI 当帧删除（见 `docs/PREVIEW_PIPELINE.md` 第 13 节）；`publish_status` 1Hz 心跳重连画面（时钟/已断开秒数），并在 tile 右上绘 `taskName` OSD（重连状态也绘、no_task 不绘）；`taskArea` 解析为 `roi_polygons_`，单通道/合流/告警图绘绿色区域线；检测结果在 `update_alarm` 入口和 `dets_` 写回前按框中心过滤 ROI（算法 region 为空回退任务级 ROI），区域外不画框/不告警；`/task/get_area_frame` 走无框原图 `area_jpeg_`；每模型独立告警窗口（`report_gap=max(task_gap, algo_gap)` + `next_report_ms` 硬门控）；**单模式用单媒体源网关**（一个 ffmpeg 只拉一条上游，`-c copy` 出两路本地 MPEG-TS/UDP：解码一路、时间戳包环一路），告警取前后 5s；multi 模式用包环/worker 回退；高分辨率任务走 `HighResGate`。
+- `task.hpp`（2026-12-05）：**dmabuf 生命周期**——`sail::Decoder` 只在真正必要时重建（网关故障走"软重连"：复用本地 UDP 端口、保留 decoder，udp 输入带 5s 读超时；连续 2 次软重连失败才硬重建）；`upstream_dead()` 的通道不再被 stream supervisor 整任务重建；预览缓冲按 (format,size) 池化。每次硬重建会分配一整套 VPU 缓冲，是 dmabuf 增长的主要来源。
 - `task.hpp`（2026-12-04）：**RTSP 与 ISC 都走 ffmpeg 网关 + 时间戳包环**（`use_gateway_`），本地 MP4 仍直连；告警窗口由 `set_recording_params(duration, ratio)` 决定（pre=round(duration*ratio)、post=duration-pre），包环保留 `duration+2s`；参数来自"参数配置"页（`AlarmVideoDurationSeconds` / `VideoRecordPrefix`，`TaskManager` 每 30s 拉取热更新）。
 - `server.hpp`：线程/连接 Beast HTTP + WebSocket；`StreamHub` 按 taskId 广播并统计订阅需求（`note_subscribe/note_unsubscribe/wanted`）；`Aggregator` 4 组×9 槽位，仅在有订阅者时工作：**实时瓦片由任务 `image_copy_to` 直接写进合流画布**（`update_frame`，对齐生产 `MergeInstance::onChannelImageArrived`），合流线程每帧只做 **1 次** JPEG 编码（`bmcv.imencode`，实际是 toMAT+CPU libjpeg）；状态卡片仍以 JPEG 提交、按指针变化只解码一次；Task/Aggregator 的 JPEG 调用用全局 `jpeg_hw_mutex()` 串行化；`TaskManager` 拉后端配置、启停任务、**按 group0.slot0→…→group3.slot8 首空分配**（停止只清自己的槽，新任务填回空槽，不搬已有画面），启动失败（无槽位/拉配置失败）返回 **HTTP 409** 让 .NET 后端不把任务置为 Running；注入预览路由；`get_occupancy`。
 - 宿主侧 `tools/aidetect_watchdog.sh` + systemd timer：探 9000/health，连续失败先 `docker restart`、仍失败 sync 后 `sysrq-b`（ADR-102）；部署走“新容器 + 旧容器改名 restart=no + sysrq 重启”。\n- `docker/`：基于 `aibox-api:latest`（Debian 12）的离线镜像；拷贝 SDK/OpenSSL 1.1；补 `/opt/sophon/libsophon-current` 软链；`--privileged --network host` 运行；Compose v2.29.7 已安装。

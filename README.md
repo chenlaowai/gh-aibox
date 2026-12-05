@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 90
+iteration: 91
 updated: 2026-12-05
 commit: -
 -->
@@ -9,6 +9,14 @@ commit: -
 一句话定位：把原先 Python 写的 BM1684X AI 检测服务端用 C++ 重写并 Docker 化；当前已是**可运行的 MVP+**：5 类模型、ISC、告警 5+5 视频、多实例调度、36 路压测、硬件加速合流、Docker/Compose 均已跑通；实时预览已按生产方案重构为**按需渲染 + 真内容 10fps + 1080p 只缩不放**。
 
 ## 当前状态
+
+- **2026-12-05 优化（五十五，v1.4.22~25）**：dmabuf 零增长改造。① **死流不重建**：
+  `Task::upstream_dead()` 的通道 supervisor 直接跳过；其余通道重建间隔指数退避
+  （10/20/40/80 分钟），连续 3 次无帧就不再重建（网关看门狗继续重试）；② **软重连**：
+  网关重启复用同一对本地 UDP 端口并保留 decoder，只在连续 2 次软重连无效时才重建；
+  udp URL 加 `timeout=5s` 让 `read()` 及时返回，软重连秒级完成；③ **预览池化**：
+  `pv_bgr_/pv_scaled_` 改为按 (format,size) 的 map 池，合流/单通道切换不再重建 BMImage。
+  效果：dmabuf 由 +1.6~10/min 降到基本持平（详见 PROGRESS 迭代 91）。
 
 - **2026-12-05 修复（五十四，v1.4.20/21）**：早间 RTSP/MP4 全部"重连"事故处理。
   根因是 **VPU 硬件卡死**（dmesg `VPU seqinit interrupt wait timeout`，只有整机重启能清）

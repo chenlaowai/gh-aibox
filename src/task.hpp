@@ -441,6 +441,15 @@ public:
     int group() const { return group_; }
     int slot() const { return slot_; }
     bool everFrame() const { return ever_frame_.load(); }
+    // The last failure came from the upstream itself (ISC 500 / camera missing /
+    // no video), not from a wedged decoder.  Restarting the whole task cannot
+    // fix that: the gateway already retries with backoff, while every rebuild
+    // allocates a fresh sail::Decoder (tens of dmabuf fds that libsail does not
+    // fully return).  The stream supervisor skips such channels.
+    bool upstream_dead() const {
+        const std::string s = short_stream_error();
+        return s == "Input/output error" || s == "Camera not found";
+    }
     void set_stream_error(const std::string& s) {
         std::lock_guard<std::mutex> lk(stream_err_mu_);
         last_stream_error_ = s.substr(0, 240);
@@ -566,7 +575,9 @@ public:
                                                  : " frame watchdog: no first frame for 30s, restart gateway") +
                              " (backoff " + std::to_string(stall_interval_ms / 1000) + "s)");
                     publish_status("视频流卡住，正在重连...");
-                    stop_gateway();
+                    // Keep the port reservation: the decoder is bound to the
+                    // same udp:// URL and the reconnect path may reuse it.
+                    stop_gateway(true);
                     // Decoder::read() blocks on an empty UDP socket with no
                     // timeout. Closing the gateway alone does not wake it;
                     // send a few garbage TS packets to force recv() back so
@@ -1151,6 +1162,12 @@ private:
                 finalize_video(false);
                 if (ret != 0) {
                     ++fail_count;
+                    // The thread is alive (read returned, just no data), so this
+                    // is NOT a wedged task: bump progress so the stream
+                    // supervisor does not rebuild the whole task (and leak a new
+                    // decoder) for a channel that is merely offline.  The
+                    // gateway watchdog + soft reconnect handle recovery.
+                    last_progress_ms_ = now_ms();
                     // Playing a local file to the end is a loop point, not a
                     // stream failure.  Reopen at once and keep the last frame
                     // on screen; the old path counted five read failures,
@@ -1187,18 +1204,35 @@ private:
                     if (fail_count >= 3)
                         publish_status("正在重连监控视频流...");
                     if (fail_count >= 5) {
-                        // Only leak when sail's asynchronous dump really owns
-                        // the decoder.  The old code leaked on every stop that
-                        // followed any alarm (ring/worker clip included), which
-                        // permanently consumed one VPU decoder channel per
-                        // restart and drove the box into decoder exhaustion.
-                        if (decoder_dump_used_ && decoder_holder) {
-                            decoder_holder.release();
-                            log_warn(cfg_.task_id + " decoder kept alive for async dump");
-                        } else if (decoder_holder) {
-                            decoder_holder.reset();
+                        // Two reconnect modes:
+                        //  - soft: keep the decoder (and its dmabuf set) and only
+                        //    re-fork the gateway on the SAME local UDP ports.
+                        //    Every full rebuild allocates a fresh sail::Decoder
+                        //    whose buffers libsail never fully returns, which is
+                        //    the main dmabuf growth source (2026-12-05:
+                        //    ~2.5/min, ~+40 per rebuild).
+                        //  - hard: destroy the decoder and rebuild it (needed
+                        //    when the decoder itself is wedged, after two soft
+                        //    attempts, or for direct-decode sources).
+                        const bool soft = use_gateway_ && decoder_holder &&
+                                          !decoder_dump_used_ && soft_reconnects_ < 2;
+                        if (soft) {
+                            reuse_gateway_ports_ = true;
+                        } else {
+                            // Only leak when sail's asynchronous dump really owns
+                            // the decoder.  The old code leaked on every stop that
+                            // followed any alarm (ring/worker clip included), which
+                            // permanently consumed one VPU decoder channel per
+                            // restart and drove the box into decoder exhaustion.
+                            if (decoder_dump_used_ && decoder_holder) {
+                                decoder_holder.release();
+                                log_warn(cfg_.task_id + " decoder kept alive for async dump");
+                            } else if (decoder_holder) {
+                                decoder_holder.reset();
+                            }
+                            decoder_ = nullptr;
+                            soft_reconnects_ = 0;
                         }
-                        decoder_ = nullptr;
                         std::this_thread::sleep_for(std::chrono::milliseconds(1200));
                         bool gateway_ok = true;
                         // ISC URLs are single-use: resolve() is called on every attempt and
@@ -1213,13 +1247,22 @@ private:
                             gateway_ok = isc_source ? start_isc_gateway()
                                                    : start_gateway(source);
                         }
+                        reuse_gateway_ports_ = false;
                         if (!gateway_ok) {
                             ++open_fail_count_;
                             std::this_thread::sleep_for(std::chrono::milliseconds(open_backoff_ms()));
                             continue;
                         }
                         restart_recorder();
-                        if (open_decoder()) {
+                        if (soft) {
+                            ++soft_reconnects_;
+                            decoder_dump_used_ = false;
+                            fail_count = 0;
+                            log_info(cfg_.task_id +
+                                     " decoder kept, gateway restarted on same udp ports");
+                            set_stream_status("");
+                        } else if (open_decoder()) {
+                            soft_reconnects_ = 0;
                             decoder_dump_used_ = false;
                             fail_count = 0;
                             log_info(cfg_.task_id + " decoder reconnected");
@@ -1235,6 +1278,7 @@ private:
                     continue;
                 }
                 fail_count = 0;
+                soft_reconnects_ = 0;
                 process_frame(frame, handle, bmcv, frame_id);
                 // Real-time pacing for local files: decode alone is much
                 // faster than playback, and an unpaced clip reopens every
@@ -4831,27 +4875,35 @@ private:
             sail::BMImage local_scaled, local_bgr;
             sail::BMImage* bgr = nullptr;
             if (pooled) {
-                if (pv_bgr_w_ != tw || pv_bgr_h_ != th) {
-                    pv_bgr_ = sail::BMImage(handle, th, tw, FORMAT_BGR_PACKED,
-                                            DATA_TYPE_EXT_1N_BYTE);
-                    pv_bgr_w_ = tw;
-                    pv_bgr_h_ = th;
+                const uint64_t pkey = (static_cast<uint64_t>(frame.format()) << 40) |
+                                      (static_cast<uint64_t>(tw) << 20) |
+                                      static_cast<uint64_t>(th);
+                auto bit = pv_bgr_pool_.find(pkey);
+                if (bit == pv_bgr_pool_.end()) {
+                    bit = pv_bgr_pool_
+                              .emplace(pkey, sail::BMImage(handle, th, tw,
+                                                           FORMAT_BGR_PACKED,
+                                                           DATA_TYPE_EXT_1N_BYTE))
+                              .first;
                 }
+                sail::BMImage& bgr_img = bit->second;
                 if (frame.width() == tw && frame.height() == th) {
-                    if (bmcv.vpp_convert_format(frame, pv_bgr_) != 0) return {};
+                    if (bmcv.vpp_convert_format(frame, bgr_img) != 0) return {};
                 } else {
-                    if (pv_scaled_w_ != tw || pv_scaled_h_ != th) {
-                        pv_scaled_ = sail::BMImage(handle, th, tw, frame.format(),
-                                                   DATA_TYPE_EXT_1N_BYTE);
-                        pv_scaled_w_ = tw;
-                        pv_scaled_h_ = th;
+                    auto sit = pv_scaled_pool_.find(pkey);
+                    if (sit == pv_scaled_pool_.end()) {
+                        sit = pv_scaled_pool_
+                                  .emplace(pkey, sail::BMImage(handle, th, tw,
+                                                               frame.format(),
+                                                               DATA_TYPE_EXT_1N_BYTE))
+                                  .first;
                     }
-                    if (bmcv.vpp_resize(frame, pv_scaled_, tw, th,
+                    if (bmcv.vpp_resize(frame, sit->second, tw, th,
                                         bmcv_resize_algorithm::BMCV_INTER_LINEAR) != 0)
                         return {};
-                    if (bmcv.vpp_convert_format(pv_scaled_, pv_bgr_) != 0) return {};
+                    if (bmcv.vpp_convert_format(sit->second, bgr_img) != 0) return {};
                 }
-                bgr = &pv_bgr_;
+                bgr = &bgr_img;
             } else {
                 if (frame.width() == tw && frame.height() == th) {
                     local_bgr = bmcv.vpp_convert_format(frame, FORMAT_BGR_PACKED);
@@ -5129,9 +5181,14 @@ private:
         // on the first attempt, then the gateway retries with the filter.
     bool start_gateway(const std::string& upstream) {
         last_progress_ms_ = now_ms();
-        stop_gateway();
+        stop_gateway(reuse_gateway_ports_);
         int p_dec = 0, p_rec = 0;
-        if (!alloc_gateway_ports(p_dec, p_rec)) {
+        if (reuse_gateway_ports_ && port_dec_ > 0 && port_rec_ > 0) {
+            // Soft reconnect: reuse the previous pair so the surviving decoder's
+            // udp:// URL still matches (see the reconnect path in run_single).
+            p_dec = port_dec_;
+            p_rec = port_rec_;
+        } else if (!alloc_gateway_ports(p_dec, p_rec)) {
             log_warn(cfg_.task_id + " no free local UDP port for gateway");
             return false;
         }
@@ -5140,9 +5197,15 @@ private:
         upstream_url_ = upstream;
         // 4K H.264 bursts can overflow a 1 MB UDP socket; the decoder then
         // paints a torn/colorful bottom strip.  Keep a larger receive buffer
-        // and tolerate overruns instead of losing packets.
+        // and tolerate overruns instead of losing packets.  timeout=5s makes
+        // read() return when the gateway is gone instead of blocking forever:
+        // that is what lets the decode thread run the soft reconnect (keep the
+        // decoder, restart the gateway on the same ports) within seconds
+        // instead of waiting for the 120s stream supervisor to rebuild the
+        // whole task (and leak a new decoder).
         std::string dec = "udp://127.0.0.1:" + std::to_string(p_dec) +
-                          "?pkt_size=1316&buffer_size=8388608&overrun_nonfatal=1";
+                          "?pkt_size=1316&buffer_size=8388608&overrun_nonfatal=1"
+                          "&timeout=5000000";
         std::string rec = "udp://127.0.0.1:" + std::to_string(p_rec) +
                           "?pkt_size=1316&buffer_size=8388608&overrun_nonfatal=1";
         std::string dir = app_.tmp_root + "/" + cfg_.task_id;
@@ -5216,6 +5279,23 @@ private:
         // of letting sail::Decoder block forever. RTMP transcode setup can be
         // slower than RTSP, so give it more time before falling back.
         bool got = false;
+        if (reuse_gateway_ports_) {
+            // Soft reconnect: the surviving decoder owns p_dec, so a probe bind
+            // would fail (EADDRINUSE) even when the gateway is fine.  Treat a
+            // live gateway process as success; the reconnect path falls back to
+            // a hard rebuild when no frame arrives.
+            for (int i = 0; i < 6; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                int status = 0;
+                if (waitpid(pid, &status, WNOHANG) == pid) {
+                    std::string ge = tail_file(log_file, 600);
+                    log_warn(cfg_.task_id + " gateway exited before video: " + ge);
+                    set_stream_error(ge.empty() ? "gateway exited before video" : ge);
+                    break;
+                }
+                if (i == 5) got = true;
+            }
+        } else {
         int attempts = upstream_hevc_ < 0 ? 2 : (rtsp ? 7 : 10);
         for (int i = 0; i < attempts && !got; ++i) {
             got = udp_has_data(p_dec, 4000);
@@ -5228,6 +5308,7 @@ private:
                 break;
             }
             if (!got) std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        }
         }
         if (!got) {
             if (upstream_hevc_ < 0) {
@@ -5242,7 +5323,7 @@ private:
             }
             log_warn(cfg_.task_id + " gateway no video stream: " + upstream);
             set_stream_error("upstream no video: " + upstream);
-            stop_gateway();
+            stop_gateway(reuse_gateway_ports_);
             return false;
         }
         // Frames arrived without the HEVC filter, so this source does not need it.
@@ -5384,7 +5465,7 @@ private:
         }
         return false;
     }
-    void stop_gateway() {
+    void stop_gateway(bool keep_ports = false) {
         if (gateway_pid_num_ > 0) {
             ::kill(-gateway_pid_num_, SIGKILL);
             ::kill(gateway_pid_num_, SIGKILL);
@@ -5397,7 +5478,10 @@ private:
         }
         gateway_pid_num_ = 0;
         gateway_pid_.clear();
-        release_gateway_ports();
+        // Soft reconnect: keep the port reservation so the decoder (which is
+        // bound to the same udp:// URL) can keep its socket and resume reading
+        // when the new gateway starts pushing on the same ports.
+        if (!keep_ports) release_gateway_ports();
         source_url_.clear();
         ring_url_.clear();
     }
@@ -5812,6 +5896,12 @@ private:
     pid_t gateway_pid_num_ = 0;
     int port_dec_ = 0;
     int port_rec_ = 0;
+    // Soft reconnect (decoder kept across a gateway restart, see run_single).
+    // reuse_gateway_ports_ makes start_gateway keep the previous udp pair so the
+    // decoder's URL still matches; soft_reconnects_ caps consecutive soft tries
+    // before a full decoder rebuild (2), so a wedged decoder still recovers.
+    bool reuse_gateway_ports_ = false;
+    int soft_reconnects_ = 0;
     std::string source_url_;
     std::string ring_dir_;
     std::unique_ptr<AlarmRingRecorder> recorder_;
@@ -5833,11 +5923,12 @@ private:
     sail::BMImage tile_bgr_;            // pooled BGR tile handed to the merge
     int tile_bgr_w_ = 0;
     int tile_bgr_h_ = 0;
-    // Pooled single-preview buffers (see render_preview_fast).
-    sail::BMImage pv_scaled_;
-    sail::BMImage pv_bgr_;
-    int pv_scaled_w_ = 0, pv_scaled_h_ = 0;
-    int pv_bgr_w_ = 0, pv_bgr_h_ = 0;
+    // Pooled single-preview buffers (see render_preview_fast), keyed by
+    // (format,size) so switching between the merge tile (640x360), 720p and
+    // 1080p single views reuses the same dma-buf instead of allocating a new
+    // BMImage on every mode switch (each alloc/free pair churns the BM heap).
+    std::map<uint64_t, sail::BMImage> pv_scaled_pool_;
+    std::map<uint64_t, sail::BMImage> pv_bgr_pool_;
     std::vector<Detection> preview_dets_;
     std::vector<PreviewTrack> preview_tracks_;
     cv::Mat preview_prev_gray_;
