@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
     // handles vs 117 at start, 19 of 32 tasks dark).  Restart the process
     // before that happens: docker `--restart unless-stopped` brings it back in
     // seconds and the tasks are reconciled from the backend.
-    std::thread([&manager, &hub]() {
+    std::thread([&manager, &hub, &aggregator]() {
         const int max_dmabuf =
             std::getenv("AIDETECT_WATCHDOG_DMABUF")
                 ? std::atoi(std::getenv("AIDETECT_WATCHDOG_DMABUF"))
@@ -143,6 +143,31 @@ int main(int argc, char** argv) {
                     std::this_thread::sleep_for(std::chrono::seconds(3));
                     _exit(1);
                 }).detach();
+            }
+            // 2026-12-07: the wall can freeze while decoders keep running (a
+            // device->CPU copy queued behind a saturated VPP never returns).
+            // Nothing inside the process can unblock that ioctl, so recycle when
+            // somebody is watching a merge group and no merged frame has been
+            // published for 2 minutes.  Idle boxes (no group viewers) are left
+            // alone so this never turns into a restart loop.
+            {
+                bool group_wanted = false;
+                for (int gi = 1; gi <= 4; ++gi)
+                    if (hub.wanted("all_" + std::to_string(gi))) group_wanted = true;
+                const int64_t pub_age = aggregator.lastPublishAgeMs();
+                if (group_wanted && pub_age > 120000) {
+                    log_warn("preview stalled: no merged frame for " +
+                             std::to_string(pub_age / 1000) +
+                             "s with viewers; recycling process");
+                    std::thread([&manager]() {
+                        try {
+                            manager.stop_all();
+                        } catch (...) {
+                        }
+                        std::this_thread::sleep_for(std::chrono::seconds(3));
+                        _exit(1);
+                    }).detach();
+                }
             }
             int dmabuf = 0;
             try {

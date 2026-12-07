@@ -241,6 +241,12 @@ public:
             groups_[g].send_thread = std::thread([this, g] { send_loop(g); });
         }
     }
+    // Age of the last merged frame published to a viewer, or 0 when nothing has
+    // been published yet (so the watchdog never fires during startup).
+    int64_t lastPublishAgeMs() const {
+        const int64_t t = last_pub_ms_.load();
+        return t == 0 ? 0 : (now_ms() - t);
+    }
     ~Aggregator() {
         stop_ = true;
         for (auto& g : groups_) {
@@ -443,6 +449,13 @@ private:
                     encoded = encode_jpeg(bmcv, canvas, buf);
                 }
                 t_enc1 = now_ms();
+                // Evidence for the recurring "wall frozen but decoding runs"
+                // incident: a single encode that takes seconds means the
+                // device->CPU copy is queued behind a saturated VPP/CDMA.
+                if (t_enc1 - t_enc0 > 2000) {
+                    log_warn("aggregate encode slow: group " + std::to_string(g) +
+                             " took " + std::to_string(t_enc1 - t_enc0) + "ms");
+                }
                 encoded = encoded && !buf.empty();
                 if (!encoded || buf.empty()) {
                     const int64_t tnow = now_ms();
@@ -497,13 +510,16 @@ private:
                 b = groups_[g].latest;
                 groups_[g].has_new = false;
             }
-            if (b && !b->empty()) hub_.publish(key, *b);
+            if (b && !b->empty()) {
+                hub_.publish(key, *b);
+                last_pub_ms_ = now_ms();
+            }
         }
     }
-
     StreamHub& hub_;
     std::array<Group, 4> groups_;
     std::atomic<bool> stop_{false};
+    std::atomic<int64_t> last_pub_ms_{0};
 };
 
 // ---------------------------------------------------------------------------
