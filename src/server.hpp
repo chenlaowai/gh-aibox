@@ -335,6 +335,12 @@ private:
         // composer thread encodes it.  Never held together with m.
         std::mutex canvas_m;
         std::unique_ptr<sail::BMImage> canvas;
+    // Device copy of the composed canvas used for the JPEG encode outside
+    // canvas_m: encoding a 1920x1080 frame (~100 ms) while holding the canvas
+    // lock blocked every task's tile copy and, through the shared preview
+    // thread, the single-channel render (2026-12-07 "merge smooth, single
+    // stutters").
+    std::unique_ptr<sail::BMImage> snap;
         std::thread thread;
         std::thread send_thread;
         std::shared_ptr<std::vector<unsigned char>> latest;
@@ -358,6 +364,8 @@ private:
         {
             std::lock_guard<std::mutex> lk(groups_[g].canvas_m);
             groups_[g].canvas = std::make_unique<sail::BMImage>(
+                handle, 1080, 1920, FORMAT_BGR_PACKED, DATA_TYPE_EXT_1N_BYTE);
+            groups_[g].snap = std::make_unique<sail::BMImage>(
                 handle, 1080, 1920, FORMAT_BGR_PACKED, DATA_TYPE_EXT_1N_BYTE);
         }
         bool was_active = false;
@@ -410,6 +418,7 @@ private:
             std::vector<unsigned char> buf;
             int64_t t_enc0 = now, t_enc1 = now;
             bool encoded = false;
+            sail::BMImage* encode_src = nullptr;
             {
                 std::lock_guard<std::mutex> lk(groups_[g].canvas_m);
                 sail::BMImage& canvas = *groups_[g].canvas;
@@ -436,18 +445,26 @@ private:
                     }
                     seen_status[i] = st[i];
                 }
-                t_enc0 = now_ms();
-                {
-                    // Hardware JPU when AIDETECT_HW_JPEG=1 (one worker thread,
-                    // see jpeg_hw.hpp), CPU libjpeg otherwise.  CPU imencode is
-                    // ~110-150 ms for 1080p while 36 streams decode, which caps
-                    // the merge wall at ~5 fps.
-                    // 2026-12-07: no outer jpeg_hw_mutex here. encode_jpeg
-                    // serialises only the JPU path; holding the lock across the
-                    // device->CPU copy froze the whole wall whenever one copy
-                    // blocked behind the VPP queue.
-                    encoded = encode_jpeg(bmcv, canvas, buf);
+                // Device-to-device copy (~1-3 ms) so the ~100 ms JPEG encode
+                // runs OUTSIDE canvas_m; otherwise every tile copy waits a
+                // whole encode and the single-channel preview (same thread)
+                // stutters.
+                encode_src = &canvas;
+                if (groups_[g].snap &&
+                    bmcv.image_copy_to(canvas, *groups_[g].snap, 0, 0) == 0) {
+                    encode_src = groups_[g].snap.get();
                 }
+            }
+            t_enc0 = now_ms();
+            {
+                // Hardware JPU when AIDETECT_HW_JPEG=1 (one worker thread,
+                // see jpeg_hw.hpp), CPU libjpeg otherwise.  CPU imencode is
+                // ~110-150 ms for 1080p while 36 streams decode, which caps
+                // the merge wall at ~5 fps.
+                // 2026-12-07: no outer jpeg_hw_mutex here and no canvas_m;
+                // encode_jpeg serialises only the JPU path.
+                encoded = encode_jpeg(bmcv, *encode_src, buf);
+            }
                 t_enc1 = now_ms();
                 // Evidence for the recurring "wall frozen but decoding runs"
                 // incident: a single encode that takes seconds means the
@@ -465,7 +482,6 @@ private:
                                  std::to_string(g));
                     }
                 }
-            }
             if (!encoded || buf.empty()) continue;
             {
                 std::lock_guard<std::mutex> lk(groups_[g].out_mu);

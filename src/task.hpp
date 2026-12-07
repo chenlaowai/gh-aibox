@@ -4432,6 +4432,12 @@ private:
         // without touching the single-channel 10fps path.
         bool due_single = want_single && preview_due(now, false);
         bool due_tile = want_tile && preview_due(now, true);
+        // The single channel wins the slot when both are due: one preview
+        // thread serves both, and rendering the merge tile first halved the
+        // single rate while a wall was also being watched ("merge smooth,
+        // single stutters", 2026-12-07).  The tile token keeps accumulating
+        // (capped at 2) and is served on the next iteration.
+        if (due_single && due_tile) due_tile = false;
         if (!due_single && !due_tile) {
             preview_busy_ = false;
             return;
@@ -4582,6 +4588,10 @@ private:
         // single-channel viewer keeps the frame-accurate tracker.
         if (!want_single && !preview_tracks_.empty()) preview_tracks_.clear();
         std::vector<Detection> base_persons = persons;
+        // Tracking costs 100+ ms per tick with many boxes, so it is only run
+        // for the single-channel view; merge tiles rely on the short target-box
+        // hold below (raw 3 Hz snapshots made their boxes flip red<->blue,
+        // 2026-12-07).
         if (want_single &&
             (!dets.empty() || !persons.empty() || !preview_tracks_.empty())) {
             // Match the halving rule inside track_preview_boxes so the pooled
@@ -4602,9 +4612,19 @@ private:
                 track_img_w_ = tw0;
                 track_img_h_ = th0;
             }
-            dets = track_preview_boxes(preview_img_, track_img_, bmcv,
-                                       std::move(dets), std::move(persons),
-                                       selected_ts, now);
+            // LK costs up to ~85 ms on a busy scene; run it at most every
+            // 120 ms and reuse the last tracked set in between (detection is
+            // only ~3 Hz).  Running it on every 15 fps tick is what kept the
+            // single view at ~7 fps while the merge wall stayed smooth.
+            if (tracked_out_.empty() || now - tracked_ms_ >= 120) {
+                dets = track_preview_boxes(preview_img_, track_img_, bmcv,
+                                           std::move(dets), std::move(persons),
+                                           selected_ts, now);
+                tracked_out_ = dets;
+                tracked_ms_ = now;
+            } else {
+                dets = tracked_out_;
+            }
         }
         {
             // Draw the base person/head boxes as blue target boxes, like the
@@ -4629,6 +4649,26 @@ private:
                 base_boxes.push_back(std::move(b));
             }
             dets.insert(dets.begin(), base_boxes.begin(), base_boxes.end());
+        }
+        // Keep the last target box set for a short hold so a missing target
+        // snapshot does not drop the red box (the base-person detection only
+        // gives a blue box, so the same person flipped red<->blue between
+        // snapshots).  Only the merge tiles need this; the single view has its
+        // own tracker.
+        if (want_tile) {
+            bool has_target = false;
+            for (auto& d : dets)
+                if (d.target || d.pending || d.confirmed) has_target = true;
+            bool held_target = false;
+            for (auto& d : last_tile_dets_)
+                if (d.target || d.pending || d.confirmed) held_target = true;
+            if (!has_target && held_target && now - last_tile_dets_ms_ < 2000) {
+                for (auto& d : last_tile_dets_)
+                    if (d.target || d.pending || d.confirmed) dets.push_back(d);
+            } else if (has_target) {
+                last_tile_dets_ = dets;
+                last_tile_dets_ms_ = now;
+            }
         }
         const int64_t pv_t_track = now_ms();
         try {
@@ -5884,7 +5924,11 @@ private:
     int preview_h_ = 0;
     int tile_w_ = 640;
     int tile_h_ = 360;
-    int preview_interval_ms_ = 100;
+    // 2026-12-07: 100ms capped the single view at ~8 fps in practice (the
+    // preview thread also renders the merge tile and the frame is scaled
+    // first), which the user perceives as stutter.  The render itself costs
+    // ~17 ms (singleMs), so a 66 ms budget is safe and gives ~15 fps.
+    int preview_interval_ms_ = 66;
     double src_fps_ = 0;
     double tokens_ = 1.0;
     int64_t tile_interval_ms_ = 120;  // merge tile budget (8.3 Hz)
@@ -5932,6 +5976,12 @@ private:
     std::map<uint64_t, sail::BMImage> pv_scaled_pool_;
     std::map<uint64_t, sail::BMImage> pv_bgr_pool_;
     std::vector<Detection> preview_dets_;
+    // Last non-empty merge-tile box set (short hold against 3 Hz snapshots).
+    std::vector<Detection> last_tile_dets_;
+    // Last tracked single-view box set (LK runs at most every 120 ms).
+    std::vector<Detection> tracked_out_;
+    int64_t tracked_ms_ = 0;
+    int64_t last_tile_dets_ms_ = 0;
     std::vector<PreviewTrack> preview_tracks_;
     cv::Mat preview_prev_gray_;
     int64_t preview_prev_ts_ = 0;
