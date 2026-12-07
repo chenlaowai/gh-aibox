@@ -3479,7 +3479,8 @@ private:
         }
         std::vector<unsigned char> buf;
         {
-            std::lock_guard<std::mutex> lk(jpeg_hw_mutex());
+            // CPU-only encode: no shared JPU, so it must not wait on the global
+            // jpeg lock (a blocked JPU/copy holder used to freeze this too).
             cv::imencode(".jpg", canvas, buf);
         }
         if (buf.empty()) return;        {
@@ -4989,9 +4990,10 @@ private:
             }
             std::vector<unsigned char> buf;
             {
-                std::lock_guard<std::mutex> lk(jpeg_hw_mutex());
-                // Hardware JPU when AIDETECT_HW_JPEG=1 (single worker thread,
-                // see jpeg_hw.hpp); CPU libjpeg otherwise.
+                // encode_jpeg takes the global jpeg lock only for the JPU path
+                // (see jpeg_hw.hpp).  The CPU path must not sit on that lock:
+                // its device->CPU copy can block behind the VPP queue and used
+                // to stall every preview in the process (2026-12-07).
                 if (!encode_jpeg(bmcv, *bgr, buf)) buf.clear();
             }
             // A truncated JPEG (encoder interrupted / frame recycled mid-encode)

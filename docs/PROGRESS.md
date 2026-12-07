@@ -1,11 +1,32 @@
 <!-- pm:meta
-iteration: 91
-updated: 2026-12-05
+iteration: 92
+updated: 2026-12-07
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 92 — 2026-12-07 — 预览"转圈"：全局 jpeg 锁持有设备拷贝，一路卡死全站预览（v1.4.31）
+
+- **现象**：12-07 12:00 与 13:52 两次实时预览全站转圈（单通道和合流都不出帧），但解码仍在跑
+  （12 秒 frames +3764/+4753），WS 抓帧 0；`/task/list` 28~29 ok。
+- **诊断**：进程里有 3~5 个线程处于 D 状态，卡在 `bm1684x_vpp_handle_setup` /
+  `bmdrv_thread_sync_api` / `bm1684_cdma_transfer` / `do_page_fault`；12 秒内
+  `singleRenders`、`tileRenders` 增量均为 0。
+- **根因**：`encode_jpeg()` 的调用方（单通道快路径 `render_preview_fast`、合流 `Aggregator::update`、
+  `render_jpeg` 的 CPU 路径）都在**全局 `jpeg_hw_mutex()`** 里调用它；而 CPU 路径的
+  `cv::bmcv::toMAT`（设备→CPU 拷贝）会排在 VPP 队列后面阻塞数秒。**一个线程卡住，
+  全进程所有预览编码都在等这把锁** → 单通道 + 合流同时冻结，解码不受影响。
+- **修复（v1.4.31）**：全局锁只保护真正共享的 JPU 路径：
+  - `encode_jpeg()` 内部只在 `AIDETECT_HW_JPEG` 启用时加锁（`HwJpegWorker` 本身也已串行化），
+    CPU libjpeg 路径和 `cv::imencode` 不再等这把锁；
+  - 去掉 `server.hpp`（合流）、`render_preview_fast`、`render_jpeg` 三处外层锁；
+    状态卡/`bmcv.imencode`（JPU）两处保留。
+- **验证**：重启后合流 all_1 **8.79fps** / all_2 **7.98fps**（240KB/403KB/帧），
+  36 路 29 ok（7 路 ISC 上游 500），dmabuf 重启基线 ~960，无 `VPU is hung`。
+- **遗留**：VPP 队列本身仍在 36 路 + 7 路死流重试下饱和（D 状态线程会短暂出现）；
+  本次修复保证"一路卡住不再拖死全站"，但没有降低 VPP 总负载——7 路 ISC 上游 500
+  仍需从服务端/相机侧解决。
 ### 迭代 91 — 2026-12-05 — dmabuf 零增长改造：软重连保 decoder、supervisor 退避、预览池固定尺寸
 
 - **背景**：12-05 实测 dmabuf 在安静时 ~1.6/min、死通道被 supervisor 重建一次 +~40~100 个；

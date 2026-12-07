@@ -43,6 +43,7 @@
 #include <opencv2/core/bmcv.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <sail/cvwrapper.h>
+#include "common.hpp"  // jpeg_hw_mutex()
 
 namespace aidetect {
 
@@ -203,12 +204,25 @@ inline bool encode_jpeg_cpu(sail::BMImage& img, std::vector<unsigned char>& out,
 }
 
 // Convenience: hardware JPEG when enabled/working (single worker thread, see
-// above), otherwise CPU libjpeg with AIDETECT_JPEG_QUALITY (default 75).
+// above), otherwise CPU libjpeg with AIDETECT_JPEG_QUALITY (default 70).
+//
+// 2026-12-07: the caller used to hold jpeg_hw_mutex() across this call.  That
+// mutex exists because the JPU (sail::Bmcv::imencode / HwJpegWorker) is one
+// shared engine, but it was also held during the CPU path's device->CPU copy
+// (cv::bmcv::toMAT), which can block for seconds when the VPP queue is deep.
+// A single blocked copy then froze EVERY preview (single + merge) while the
+// decoders kept running - the "preview spins forever, detection still works"
+// incident.  Only the JPU path needs serialising (and HwJpegWorker already
+// serialises itself), so take the lock for the hardware attempt only.
 inline bool encode_jpeg(sail::Bmcv& bmcv, sail::BMImage& img,
                         std::vector<unsigned char>& out) {
-    if (HwJpegWorker::instance().encode(img, out)) return true;
+    if (hw_jpeg_enabled_env() && !HwJpegWorker::instance().disabled()) {
+        std::lock_guard<std::mutex> lk(jpeg_hw_mutex());
+        if (HwJpegWorker::instance().encode(img, out)) return true;
+    }
     if (encode_jpeg_cpu(img, out, hw_jpeg_quality())) return true;
     out.clear();
+    std::lock_guard<std::mutex> lk(jpeg_hw_mutex());
     std::string ext = ".jpg";
     return bmcv.imencode(ext, img, out) && !out.empty();
 }

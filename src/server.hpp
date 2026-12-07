@@ -436,7 +436,10 @@ private:
                     // see jpeg_hw.hpp), CPU libjpeg otherwise.  CPU imencode is
                     // ~110-150 ms for 1080p while 36 streams decode, which caps
                     // the merge wall at ~5 fps.
-                    std::lock_guard<std::mutex> jlk(jpeg_hw_mutex());
+                    // 2026-12-07: no outer jpeg_hw_mutex here. encode_jpeg
+                    // serialises only the JPU path; holding the lock across the
+                    // device->CPU copy froze the whole wall whenever one copy
+                    // blocked behind the VPP queue.
                     encoded = encode_jpeg(bmcv, canvas, buf);
                 }
                 t_enc1 = now_ms();
