@@ -1,20 +1,47 @@
-import { onUnmounted, ref, watch } from 'vue'
+import { onUnmounted, ref, shallowRef } from 'vue'
 import { PreviewWebSocket, getPreviewVideoWebSocketUrl } from '@/services/websocket'
 import { useAuthStore } from '@/store/auth'
 import { ENABLE_REFRESH_TOKEN } from '@/services/axios/config'
 
 export function usePreviewWebSocket() {
   const authStore = useAuthStore()
-  const imageData = ref<string>('')
   const isConnected = ref(false)
   const error = ref<string | null>(null)
 
-  // 监听 imageData 变化，释放旧的 blob url 资源，防止内存泄漏
-  watch(imageData, (_newVal, oldVal) => {
-    if (oldVal && oldVal.startsWith('blob:')) {
-      URL.revokeObjectURL(oldVal)
+  // 2026-12-08: 单通道"时间流速比现实慢、差距越来越大"定位在渲染端：
+  // 每条 WS 消息都换一次 <img src=blobURL>，浏览器对高频替换的图片加载会排队/
+  // 取消，画面长期停在旧帧（实测服务端帧龄恒定 ±24ms，而 <img> 版本画面时间
+  // 4 分钟落后 16s；同一帧用 canvas + createImageBitmap 绘制则恒定）。合流墙
+  // 是每帧一张小图、页面只有一块大图，所以不容易看出来。
+  // 现在：解码成 ImageBitmap 后交给页面画 canvas，同一时刻只有一个解码在飞，
+  // 解码期间的新帧只保留最新一张。
+  const frameBitmap = shallowRef<ImageBitmap | null>(null)
+  let pendingBlob: Blob | null = null
+  let decoding = false
+  const pumpFrame = () => {
+    if (decoding || !pendingBlob)
+      return
+    const blob = pendingBlob
+    pendingBlob = null
+    decoding = true
+    createImageBitmap(blob).then((bmp) => {
+      decoding = false
+      const old = frameBitmap.value
+      frameBitmap.value = bmp
+      if (old && old !== bmp)
+        old.close()
+      pumpFrame()
+    }).catch(() => {
+      decoding = false
+      pumpFrame()
+    })
+  }
+  const pushFrame = (data: string | Blob) => {
+    if (typeof data !== 'string') {
+      pendingBlob = data // 旧帧直接覆盖，等于丢弃
+      pumpFrame()
     }
-  })
+  }
 
   let ws: PreviewWebSocket | null = null
 
@@ -25,7 +52,7 @@ export function usePreviewWebSocket() {
     try {
       ws = new PreviewWebSocket({
         onMessage: (data) => {
-          imageData.value = data
+          pushFrame(data as string | Blob)
           error.value = null
         },
         onAuthExpired: async (message = '登录已过期，请重新登录') => {
@@ -98,7 +125,11 @@ export function usePreviewWebSocket() {
       ws = null
     }
     isConnected.value = false
-    imageData.value = ''
+    pendingBlob = null
+    const old = frameBitmap.value
+    frameBitmap.value = null
+    if (old)
+      old.close()
   }
 
   /**
@@ -115,7 +146,7 @@ export function usePreviewWebSocket() {
   })
 
   return {
-    imageData,
+    frameBitmap,
     isConnected,
     error,
     connect,

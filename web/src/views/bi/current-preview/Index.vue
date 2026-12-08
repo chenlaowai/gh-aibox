@@ -1,5 +1,5 @@
 <script setup lang="tsx">
-import { computed, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { type MenuInst, type MenuOption, NEllipsis } from 'naive-ui'
 import { useDocumentVisibility, useTimeoutFn } from '@vueuse/core'
 import { usePreviewWebSocket, useResponsiveHeight } from '@/hooks/index'
@@ -12,7 +12,7 @@ const visibility = useDocumentVisibility()
 let disconnectTimer: (() => void) | null = null
 
 const {
-  imageData,
+  frameBitmap,
   isConnected,
   connect,
   sendKey,
@@ -69,17 +69,28 @@ const abnormalDetected = ref(false) // 标记是否已检测到异常
 // 添加锁状态
 const isLocked = ref(false)
 const lockedTimer = ref<NodeJS.Timeout | null>(null)
-const safeImageData = ref<string>('')
+const safeBitmap = shallowRef<ImageBitmap | null>(null)
+const previewCanvas = ref<HTMLCanvasElement | null>(null)
+function drawBitmap(bmp: ImageBitmap | null) {
+  const cv = previewCanvas.value
+  if (!cv || !bmp)
+    return
+  if (cv.width !== bmp.width || cv.height !== bmp.height) {
+    cv.width = bmp.width
+    cv.height = bmp.height
+  }
+  cv.getContext('2d')?.drawImage(bmp, 0, 0)
+}
 
-// 监听 imageData，只有在非锁定状态下才更新 safeImageData
-watch(imageData, (newVal) => {
+// 监听图像帧，只有在非锁定状态下才更新画布
+watch(frameBitmap, (bmp) => {
   if (!isLocked.value) {
-    safeImageData.value = newVal
+    safeBitmap.value = bmp
+    drawBitmap(bmp)
   }
 })
 
-const hasImage = computed(() => Boolean(safeImageData.value))
-const displayImage = computed(() => (safeImageData.value))
+const hasImage = computed(() => Boolean(safeBitmap.value))
 
 // 启动异常检测定时器
 function startAbnormalDetection() {
@@ -105,8 +116,7 @@ function resetPendingState() {
 function retryCurrent() {
   if (!selectedKey.value || !isConnected.value)
     return
-  imageData.value = ''
-  safeImageData.value = ''
+  safeBitmap.value = null
   resetPendingState()
   sendKey(selectedKey.value)
   startAbnormalDetection()
@@ -115,8 +125,7 @@ function retryCurrent() {
 // 监听菜单选择变化
 watch(selectedKey, (newKey) => {
   if (newKey && isConnected.value) {
-    imageData.value = ''
-    safeImageData.value = ''
+    safeBitmap.value = null
 
     // 开启锁，200ms内不接收新的图片数据，防止显示上一路视频的残余帧
     isLocked.value = true
@@ -227,7 +236,7 @@ onMounted(async () => {
         <div class="h-full flex flex-1 flex-col pb-[40px]">
           <div class="h-full overflow-x-hidden overflow-y-auto">
             <template v-if="hasImage">
-              <img class="h-full w-full object-contain object-left-top" :src="displayImage" alt="实时预览画面">
+              <canvas ref="previewCanvas" class="h-full w-full object-contain object-left-top" />
             </template>
             <div v-else class="h-full flex flex-col items-center justify-center gap-12px text-16px color-[rgba(255,255,255,0.65)] tracking-[0.5px]">
               <n-spin size="large" />

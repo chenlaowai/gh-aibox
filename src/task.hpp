@@ -5237,16 +5237,22 @@ private:
         port_dec_ = p_dec;
         port_rec_ = p_rec;
         upstream_url_ = upstream;
-        // 4K H.264 bursts can overflow a 1 MB UDP socket; the decoder then
-        // paints a torn/colorful bottom strip.  Keep a larger receive buffer
-        // and tolerate overruns instead of losing packets.  timeout=5s makes
-        // read() return when the gateway is gone instead of blocking forever:
-        // that is what lets the decode thread run the soft reconnect (keep the
-        // decoder, restart the gateway on the same ports) within seconds
-        // instead of waiting for the 120s stream supervisor to rebuild the
-        // whole task (and leak a new decoder).
+        // 2026-12-08: the decoder receive buffer is deliberately SMALL (2 MB,
+        // ~2-3 s of a 2.5K stream).  With the old 8 MB buffer a decode/preview
+        // shortfall turned into up to ~15 s of invisible backlog: the picture
+        // kept playing but its content time fell further behind the camera
+        // every minute ("single channel time flow slower than reality"), while
+        // a quiet camera stayed in sync.  A small buffer converts a shortfall
+        // into dropped packets (torn frame for one tick) instead of growing
+        // latency.  The alarm ring keeps the big buffer because it must not
+        // lose pre-alarm packets.
+        // timeout=5s makes read() return when the gateway is gone instead of
+        // blocking forever: that is what lets the decode thread run the soft
+        // reconnect (keep the decoder, restart the gateway on the same ports)
+        // within seconds instead of waiting for the 120s stream supervisor to
+        // rebuild the whole task (and leak a new decoder).
         std::string dec = "udp://127.0.0.1:" + std::to_string(p_dec) +
-                          "?pkt_size=1316&buffer_size=8388608&overrun_nonfatal=1"
+                          "?pkt_size=1316&buffer_size=2097152&overrun_nonfatal=1"
                           "&timeout=5000000";
         std::string rec = "udp://127.0.0.1:" + std::to_string(p_rec) +
                           "?pkt_size=1316&buffer_size=8388608&overrun_nonfatal=1";

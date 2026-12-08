@@ -52,10 +52,12 @@ export class PreviewWebSocket extends BaseWebSocket<PreviewMessage> {
         // 取出图片字节
         const imgBuf = buffer.slice(4 + headerLen)
 
-        // 生成blob以供<img>显示
+        // 2026-12-08: 传 Blob 而不是 blob URL。<img src=blobURL> 每帧换一次时，
+        // 浏览器对不断被替换的图片加载会排队/取消，画面停留在旧帧上，内容时间
+        // 越落越远（单通道"时间流速变慢"）。调用方改用 createImageBitmap 解码
+        // 后画到 canvas，同一时刻只有一个解码在飞，画面始终最新。
         const blob = new Blob([imgBuf], { type: `image/${header.imageType}` })
-        const url = URL.createObjectURL(blob)
-        this.options.onMessage?.(url)
+        this.options.onMessage?.(blob as any)
       }
       else {
         // 解析JSON数据

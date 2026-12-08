@@ -184,9 +184,15 @@ public:
         return n;
     }
     void publish(const std::string& task_id, const std::vector<unsigned char>& jpeg) {
+        // "ts" lets the browser measure how old the frame it is about to show
+        // really is (server render time).  Without it the only clock in the
+        // picture is the camera OSD, which is both offset (cheap camera RTC)
+        // and unreliable on torn frames — that ambiguity hid the 2026-12-08
+        // "single channel time flow slower than reality" for hours.
         Json header = {{"taskId", task_id},
                        {"imageType", "jpeg"},
                        {"ImageType", "jpeg"},
+                       {"ts", now_ms()},
                        {"dataLength", jpeg.size()}};
         std::string h = header.dump();
         auto packet = std::make_shared<std::vector<unsigned char>>();
