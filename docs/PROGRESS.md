@@ -1,11 +1,31 @@
 <!-- pm:meta
-iteration: 95
-updated: 2026-12-08
+iteration: 96
+updated: 2026-12-09
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 96 — 2026-12-09 — 单通道时间流速仍偏慢：浏览器缓存了旧前端（v1.4.43 + nginx + web）
+
+- **现象**：昨天已改 canvas 渲染，用户仍反馈"单通道刚点开同步、之后越走越慢"。
+- **实测（服务端无问题）**：
+  1. 全部健康任务解码 **25.0fps**（开/不开单流都一样）；`/task/list` 的 `singleRenders` 只在有人看时才涨。
+  2. 帧头 `ts` 改为 epoch ms 后量端到端帧龄：3 分钟偏移波动 **3ms**（常量是盒子与 PC 的 NTP 差）。
+  3. 6 分钟内单流与合流瓦片 OSD 同步推进、落后量恒为相机偏移（~20s），无累积。
+  4. **真 App 页面**（注入登录、/bi/current-preview?debug=age、点"安全帽检测"）：
+     t1 11:39:44 OSD 11:39:33、帧龄 -8977ms 11fps；t2 11:42:44 OSD 11:42:34、帧龄 -8978ms 9fps
+     → **180s 墙钟对应 181s OSD，帧龄恒定**，漂移消失。
+- **根因**：昨天的 canvas 构建确实部署了，但 nginx 对 `index.html` 没有 Cache-Control，浏览器按启发式缓存继续用旧
+  bundle，于是用户端仍然跑 `<img src=blobURL>` 那套（会累积落后）。服务端一直是实时的。
+- **改动**：
+  1. nginx：`location /` 加 `Cache-Control: no-cache`（index.html 每次校验），`location /assets/` 加
+     `max-age=2592000, immutable`（带哈希的静态资源长期缓存）。
+  2. 帧头 `ts` 从 steady ms 改为 **epoch ms**，浏览器可直接算真实帧龄。
+  3. 预览页新增调试浮层：URL 带 `?debug=age` 时左下角显示"帧龄 ms / fps"。
+- **验证**：见上（真 App 页面截图 age3_t1/age3_t2）；`curl -I /` 返回 `Cache-Control: no-cache`。
+- **备注**：相机自身 OSD 有固定偏移（第二排相机 2026-12-08 09:15 是 14s、今天 11:00 是 20s，相机 RTC 慢漂），
+  这部分不是盒子的延迟；判断"是否同步"要看帧龄浮层或与相机原始流对比。
 ### 迭代 95 — 2026-12-08 — 单通道画面时间流速比现实慢（v1.4.41/42 + web）
 
 - **现象**：合流墙时间基本同步；单任务通道画面时间比现实慢，差距越看越大。

@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 95
-updated: 2026-12-08
+iteration: 96
+updated: 2026-12-09
 commit: -
 -->
 
@@ -10,7 +10,12 @@ commit: -
 
 ## 当前状态
 
-- **2026-12-08 优化（五十七，v1.4.41/42 + web）**：单通道画面"时间流速比现实慢、差距越来越大"。
+- **2026-12-09 修复（五十八，v1.4.43 + nginx + web）**：单通道"时间流速变慢"其实是**浏览器缓存了旧前端**。
+  服务端实测解码 25fps、帧龄恒定（3 分钟波动 3ms）、真 App 页面 180s 墙钟对应 181s OSD（无漂移）；
+  但 nginx 对 index.html 没有 Cache-Control，浏览器继续用旧的 `<img src=blobURL>` bundle（会累积落后）。
+  修复：index.html 加 `no-cache`、哈希资源 `immutable`；帧头 ts 改 epoch ms；预览页加 `?debug=age`
+  帧龄浮层。验证：`curl -I /` 返回 `Cache-Control: no-cache`，App 单流帧龄恒定、OSD 1:1 推进。
+- **2026-12-08 优化（五十七，v1.4.41/42 + web）**'：单通道画面"时间流速比现实慢、差距越来越大"。
   实测服务端帧龄恒定（±12ms/3.5min）、相机 OSD 本身有 ~14s 固定偏移，问题在**渲染端**：每帧换
   `<img src=blobURL>` 会让浏览器图片加载排队、画面停在旧帧（4 分钟落后 16s）。改为
   `createImageBitmap` 解码 + `<canvas>` 绘制（单解码在飞、旧帧丢弃），并把解码器 UDP 缓冲

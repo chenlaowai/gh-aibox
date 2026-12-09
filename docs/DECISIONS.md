@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 95
-updated: 2026-12-08
+iteration: 96
+updated: 2026-12-09
 commit: -
 -->
 
@@ -74,6 +74,7 @@ commit: -
 | ADR-116 | dmabuf 零增长：软重连保 decoder、supervisor 退避、预览池化 | 2026-12-05 | 生效 |
 | ADR-117 | 合流编码移出画布锁；单流优先；跟踪限频；瓦片框保持 | 2026-12-07 | 生效 |
 | ADR-118 | 预览改 ImageBitmap+canvas；解码器 UDP 缓冲 2MB | 2026-12-08 | 生效 |
+| ADR-119 | index.html 不缓存；epoch ts；调试帧龄浮层 | 2026-12-09 | 生效 |
 | ADR-100 | 出框阈值 0.8、行为上半身裁剪、V3 合规蓝头框、看门狗优雅停任务 | 2026-11-21 | 生效 |
 | ADR-099 | 目标框蓝→蓝标签→5s 红框红标签；反光衣整框裁剪；基础框 0.5 / 属性准入 0.8 | 2026-11-20 | 生效 |
 | ADR-098 | 人形按 obj 计分（不乘类别 sigmoid）；deep 模式跑 4 块 0.6 瓦片 | 2026-11-20 | 生效 |
@@ -1869,3 +1870,17 @@ commit: -
 - 代价：浏览器端的实现从"换 URL"变成"解码 + 画布"，单帧 CPU 略高，但不再排队；2MB 缓冲下极端短时
   落后会丢几帧（表现为一次轻微撕裂），换取延迟不累积。
 - 回滚：前端可退回 `<img>` 路径（会复发）；buffer_size 一行可改回 8MB。
+
+### ADR-119 index.html 不缓存、哈希资源长缓存；帧龄用 epoch ts；调试浮层 ?debug=age
+
+- 日期：2026-12-09（迭代 96，v1.4.43 + nginx + web）
+- 背景：canvas 渲染修复部署后用户仍看到单流时间越走越慢。实测服务端实时（解码 25fps、帧龄恒定 3ms、
+  App 单流 OSD 180s/180s），真因是 nginx 未给 index.html 任何缓存头，浏览器启发式缓存继续加载旧 bundle。
+- 决定：
+  1. `location /` 加 `Cache-Control: no-cache`；`location /assets/` 加 `immutable, max-age=2592000`
+     （文件名带哈希，可长期缓存）。
+  2. WS 帧头 `ts` 用 **epoch ms**（system_clock），浏览器可直接 `Date.now()-ts` 得到真实帧龄；
+     steady 时钟只能比偏移变化量，不适合给前端用。
+  3. 预览页在 `?debug=age` 时显示"帧龄 ms / fps"浮层，作为事后判断"是盒子慢还是相机时钟慢"的工具。
+- 代价：index.html 每次带 ETag 校验（几十字节 304），可忽略。
+- 备注：相机自身 OSD 是相机 RTC，存在固定偏移且慢漂（第二排 24h 内 14s→20s），不能用它判定盒子延迟。

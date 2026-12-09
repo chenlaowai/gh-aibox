@@ -13,6 +13,7 @@ let disconnectTimer: (() => void) | null = null
 
 const {
   frameBitmap,
+  frameAgeMs,
   isConnected,
   connect,
   sendKey,
@@ -87,10 +88,15 @@ watch(frameBitmap, (bmp) => {
   if (!isLocked.value) {
     safeBitmap.value = bmp
     drawBitmap(bmp)
+    frameCount++
   }
 })
 
 const hasImage = computed(() => Boolean(safeBitmap.value))
+const showAgeDebug = typeof window !== 'undefined' && window.location.search.includes('debug=age')
+const fpsNow = ref(0)
+let frameCount = 0
+setInterval(() => { fpsNow.value = frameCount; frameCount = 0 }, 1000)
 
 // 启动异常检测定时器
 function startAbnormalDetection() {
@@ -236,7 +242,10 @@ onMounted(async () => {
         <div class="h-full flex flex-1 flex-col pb-[40px]">
           <div class="h-full overflow-x-hidden overflow-y-auto">
             <template v-if="hasImage">
-              <canvas ref="previewCanvas" class="h-full w-full object-contain object-left-top" />
+              <div class="relative h-full w-full">
+                <canvas ref="previewCanvas" class="h-full w-full object-contain object-left-top" />
+                <div v-if="showAgeDebug" class="absolute left-2 bottom-2 text-12px text-white bg-black/60 px-2 py-1 rounded">{{ frameAgeMs }}ms {{ fpsNow }}fps</div>
+              </div>
             </template>
             <div v-else class="h-full flex flex-col items-center justify-center gap-12px text-16px color-[rgba(255,255,255,0.65)] tracking-[0.5px]">
               <n-spin size="large" />

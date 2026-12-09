@@ -184,15 +184,15 @@ public:
         return n;
     }
     void publish(const std::string& task_id, const std::vector<unsigned char>& jpeg) {
-        // "ts" lets the browser measure how old the frame it is about to show
-        // really is (server render time).  Without it the only clock in the
-        // picture is the camera OSD, which is both offset (cheap camera RTC)
-        // and unreliable on torn frames — that ambiguity hid the 2026-12-08
-        // "single channel time flow slower than reality" for hours.
+        // "ts" is epoch milliseconds (system clock), so the browser can compute
+        // the real frame age (Date.now() - ts) and show/act on it.  A steady
+        // clock here was useless for that.
+        const int64_t ts_epoch_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
         Json header = {{"taskId", task_id},
                        {"imageType", "jpeg"},
                        {"ImageType", "jpeg"},
-                       {"ts", now_ms()},
+                       {"ts", ts_epoch_ms},
                        {"dataLength", jpeg.size()}};
         std::string h = header.dump();
         auto packet = std::make_shared<std::vector<unsigned char>>();

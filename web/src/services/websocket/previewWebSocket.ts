@@ -12,7 +12,7 @@ interface PreviewMessage {
 
 interface PreviewWebSocketOptions extends Partial<Omit<WebSocketOptions, 'url' | 'onMessage'>> {
   /** 图片数据回调 */
-  onMessage?: (ImageData: string) => void
+  onMessage?: (data: string | Blob, ts?: number) => void
   /** Token过期回调 */
   onAuthExpired?: () => void
 }
@@ -57,7 +57,7 @@ export class PreviewWebSocket extends BaseWebSocket<PreviewMessage> {
         // 越落越远（单通道"时间流速变慢"）。调用方改用 createImageBitmap 解码
         // 后画到 canvas，同一时刻只有一个解码在飞，画面始终最新。
         const blob = new Blob([imgBuf], { type: `image/${header.imageType}` })
-        this.options.onMessage?.(blob as any)
+        this.options.onMessage?.(blob as any, Number(header.ts) || 0)
       }
       else {
         // 解析JSON数据

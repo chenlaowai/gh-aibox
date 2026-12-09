@@ -16,7 +16,9 @@ export function usePreviewWebSocket() {
   // 现在：解码成 ImageBitmap 后交给页面画 canvas，同一时刻只有一个解码在飞，
   // 解码期间的新帧只保留最新一张。
   const frameBitmap = shallowRef<ImageBitmap | null>(null)
+  const frameAgeMs = ref(0)
   let pendingBlob: Blob | null = null
+  let pendingTs = 0
   let decoding = false
   const pumpFrame = () => {
     if (decoding || !pendingBlob)
@@ -26,6 +28,7 @@ export function usePreviewWebSocket() {
     decoding = true
     createImageBitmap(blob).then((bmp) => {
       decoding = false
+      if (pendingTs) frameAgeMs.value = Date.now() - pendingTs
       const old = frameBitmap.value
       frameBitmap.value = bmp
       if (old && old !== bmp)
@@ -36,9 +39,10 @@ export function usePreviewWebSocket() {
       pumpFrame()
     })
   }
-  const pushFrame = (data: string | Blob) => {
+  const pushFrame = (data: string | Blob, ts?: number) => {
     if (typeof data !== 'string') {
       pendingBlob = data // 旧帧直接覆盖，等于丢弃
+      pendingTs = ts || 0
       pumpFrame()
     }
   }
@@ -51,8 +55,8 @@ export function usePreviewWebSocket() {
   const connect = (initialKey?: string) => {
     try {
       ws = new PreviewWebSocket({
-        onMessage: (data) => {
-          pushFrame(data as string | Blob)
+        onMessage: (data, ts) => {
+          pushFrame(data as string | Blob, ts)
           error.value = null
         },
         onAuthExpired: async (message = '登录已过期，请重新登录') => {
@@ -147,6 +151,7 @@ export function usePreviewWebSocket() {
 
   return {
     frameBitmap,
+    frameAgeMs,
     isConnected,
     error,
     connect,
