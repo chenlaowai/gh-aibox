@@ -118,13 +118,17 @@ export const ALGO_CATALOG: AlgoCardDef[] = [
     minor: 5,
     note: '生产 minor 5 · helmet.bmodel · 224×224 · 4 头分类器 out1 · alpha=1/255',
     desc: '生产 207.46 现有 NoHelmet 告警的实际来源：先由人员检测找人，再截取人形框顶部 70% 分类；低于阈值会用整人框再判一次。',
+    // 2026-12-11 (iteration 102): the reference (algorithms.py) exposes exactly
+    // these six keys for the old 4-class helmet, so the DB rows and the task
+    // valueConfig use the same codes as aibox-model-web (conf_thresh = the
+    // 未佩戴阈值, keep_sec / repeat_sec instead of helmet_3cls_*).
     params: [
-      num('conf_thresh', 'helmet_3cls_no_helmet_threshold', '未佩戴阈值', 0.05, 0.99, 0.01, 0.80, '',
+      num('conf_thresh', 'conf_thresh', '未佩戴阈值', 0.05, 0.99, 0.01, 0.80, '',
         'out1 的 class0“未佩戴安全帽”概率阈值；生产 table_threshold 里是 0.8。'),
       num('nms_thresh', 'nms_thresh', 'NMS 阈值', 0.10, 0.95, 0.01, 0.70),
       num('exceed_num', 'exceed_num', '触发人数', 1, 30, 1, 1, '人'),
-      num('keep_sec', 'helmet_3cls_no_helmet_sec', '持续确认', 0, 30, 0.5, 5.0, '秒'),
-      num('repeat_sec', 'helmet_3cls_no_helmet_alarm_sec', '上报间隔', 0, 600, 5, 30.0, '秒'),
+      num('keep_sec', 'keep_sec', '持续确认', 0, 30, 0.5, 5.0, '秒'),
+      num('repeat_sec', 'repeat_sec', '上报间隔', 0, 600, 5, 30.0, '秒'),
       num('crop_ratio', 'crop_ratio', '裁剪比例', 0.30, 1.00, 0.05, 0.70, '',
         '从人形框顶部截取的高度比例；顶部裁剪低于阈值时用整人框再算一次取最大。'),
     ],
@@ -171,8 +175,8 @@ export const ALGO_CATALOG: AlgoCardDef[] = [
     code: 'people_gather',
     name: '人员聚集',
     minor: 224,
-    note: '生产 PeopleMethod minor 224 · people.bmodel 640×384 · 人形计数',
-    desc: '用人形检测器数画面里的人数；达到触发人数后框变红。',
+    note: '生产 PeopleMethod minor 224 · people.bmodel 640×384 · 人形聚类',
+    desc: '用人形底座检测人；每个人形框按聚集框扩展比例扩成正方形候选区，候选区互相重叠的人归为一组；一组人数达到聚集人数阈值时，整组只画一个红色聚集框（不再把每个人形框都标成人员聚集）。',
     params: [
       num('conf_thresh', 'conf_thresh', '置信度', 0.05, 0.99, 0.01, 0.30, '',
         '人形 objectness 阈值；盒子默认 0.3。'),

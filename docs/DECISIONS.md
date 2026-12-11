@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 101
+iteration: 102
 updated: 2026-12-11
 commit: -
 -->
@@ -2029,3 +2029,15 @@ commit: -
      exceed 1、keep 5、repeat 30、crop_ratio 0.70；C++ 在 attr_thresh 未配置时接受 conf_thresh。
 - 代价：8 个聚集任务从"零推理"变成每轮 people deep（4 块）推理，loadavg 约 5.8（盒子可承受）。
 - 回滚：把 need_people 的 gather 分支去掉即回到"无框"状态。
+### ADR-129 算法卡片依赖“参数 code 特征”，改 DB 参数 code 必须同步前端
+
+- 日期：2026-12-11（迭代 102，v1.4.51）
+- 背景：`.NET` `GetAlgoModeDropdown` 只返回 id/name，前端靠 DB 参数 code 特征反推算法 code
+  （`helmet_3cls_no_helmet* -> helmet`、`cluster_* -> people_gather` 等）。迭代 101 把旧 4 类
+  安全帽的参数改名成参考同 key（conf_thresh/keep_sec/repeat_sec）后特征失效，卡片从编辑任务页消失。
+- 决定：
+  1. `LEGACY_NAME_CODE` 增加 `'安全帽检测' -> 'helmet'`（.NET 名称稳定）；
+  2. 增加 `crop_ratio + conf_thresh（且无 helmet_v3_*/safety_jacket_*）-> helmet` 的特征兜底；
+  3. 前端目录中该算法的参数 code 与 DB/参考保持同一套 key（conf_thresh/keep_sec/repeat_sec）。
+- 约定：以后改 `tb_algo_config` 的 code 时，必须同时检查 `inferAlgoCode()` 的特征与
+  `constants/algoConfigCatalog.ts` 的 code，否则卡片会静默消失（不报错）。

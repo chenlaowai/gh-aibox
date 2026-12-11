@@ -1,12 +1,37 @@
 <!-- pm:meta
-iteration: 101
+iteration: 102
 updated: 2026-12-11
 commit: -
 -->
 
 # 迭代台账
 
-### 迭代 101 — 2026-12-11 — 人员聚集"一个框都没有"根因：只加了聚集运行时、没加人形底座（v1.4.50）
+### 迭代 102 — 2026-12-11 — 「安全帽检测（旧 4 类）」从编辑任务页消失：前端按参数 code 反推算法失效（v1.4.51）
+
+- **现象**：编辑任务页的算法卡片里没有「安全帽检测（旧 4 类）」（其它 5 个都在）。
+- **根因**：`.NET` 的 `GetAlgoModeDropdown` 只返回 `{id,name,authorizationStatus}`，**没有 code**；
+  前端 `AlgoConfigCards.inferAlgoCode()` 靠「DB 参数 code 特征」反推算法 code：
+  `has(/^helmet_3cls_no_helmet/) -> 'helmet'`。迭代 101 为了和参考实现同 key，把 DB 里这三个
+  参数改名成了 `conf_thresh / keep_sec / repeat_sec`，于是这条特征匹配不上，名称兜底表里也没有
+  「安全帽检测」→ 返回空 code → 卡片被过滤掉。（`.NET` 下拉本身仍返回「安全帽检测」，已用
+  mint 的 token 调 `/aibox/api/AlgoMode/GetAlgoModeDropdown` 验证。）
+- **改动**（前端）：
+  1. `AlgoConfigCards.vue`：`LEGACY_NAME_CODE` 增加 `'安全帽检测' -> 'helmet'`；
+     并新增特征兜底 `crop_ratio + conf_thresh 且非 vest/V3 -> helmet`（老库里仍是
+     `helmet_3cls_*` 时原规则继续生效）；
+  2. `constants/algoConfigCatalog.ts`：「安全帽检测（旧 4 类）」的参数 code 改为参考同 key
+     （`conf_thresh / nms_thresh / exceed_num / keep_sec / repeat_sec / crop_ratio`）；
+     「人员聚集」的说明文字改为参考的聚类描述（原文写的是“数画面里的人数”）。
+- **验证**：
+  - 用 `appsettings.Production.json` 里的同一个 SecurityKey mint `.NET` token，直接调
+    `/aibox/api/AlgoMode/GetAlgoModeDropdown` → 列表含「安全帽检测 ffbb0c8a…」；
+    `/aibox/api/AlgoConfig/GetAlgoConfigPage` → 人员聚集 4 项（2.5/3/5/30）、
+    安全帽检测 6 项（0.8/0.7/1/5/30/0.7）；
+  - 真浏览器（Playwright，注入 `auth-store` + mock UserInfo）打开 `/bi/task-management/edit`：
+    6 张算法卡片全部出现，含「安全帽检测（旧 4 类） minor 5」，人员聚集说明为新文案；
+    截图 `docs/assets/iter102_edit_task_cards.png`；
+  - 前端推理单测：helmet/vest/helmet_v3/people_gather 分别推出正确 code。
+- **注意**：页面需要强刷（Ctrl+F5）加载新包（`Index-DB5HP1bl.js`）。### 迭代 101 — 2026-12-11 — 人员聚集"一个框都没有"根因：只加了聚集运行时、没加人形底座（v1.4.50）
 
 - **现象**：测试通道的「人员聚集」任务画面里**人形框和聚集框都没有**；aibox-model-web 同一个视频
   能正常显示聚集人物；另外算法配置页里「人员聚集」的参数与参考不一致；「安全帽检测（旧 4 类）」

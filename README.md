@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 101
+iteration: 102
 updated: 2026-12-11
 commit: -
 -->
@@ -9,6 +9,14 @@ commit: -
 一句话定位：把原先 Python 写的 BM1684X AI 检测服务端用 C++ 重写并 Docker 化；当前已是**可运行的 MVP+**：5 类模型、ISC、告警 5+5 视频、多实例调度、36 路压测、硬件加速合流、Docker/Compose 均已跑通；实时预览已按生产方案重构为**按需渲染 + 真内容 10fps + 1080p 只缩不放**。
 
 ## 当前状态
+
+- **2026-12-11 编辑任务卡片（六十四，v1.4.51）**：「安全帽检测（旧 4 类）」从编辑任务页消失的原因是
+  前端 `AlgoConfigCards.inferAlgoCode()` 用「DB 参数 code 特征」反推算法（.NET 下拉没有 code），
+  迭代 101 把该算法的参数 code 改成参考同 key（conf_thresh/keep_sec/repeat_sec）后特征匹配不上、
+  名称兜底表里又没有「安全帽检测」。已补 `'安全帽检测' -> 'helmet'` 名称映射 + `crop_ratio+conf_thresh`
+  特征兜底，并把前端目录里该算法的参数 code 同步为参考同 key、人员聚集说明改成聚类文案。
+  真浏览器验证：编辑任务页 6 张卡片全部出现（含「安全帽检测（旧 4 类） minor 5」）；.NET API
+  验证配置页参数（聚集 2.5/3/5/30、安全帽 0.8/0.7/1/5/30/0.7）。详见 PROGRESS 迭代 102。
 
 - **2026-12-11 人员聚集对齐（六十三，v1.4.50）**：测试通道「人员聚集」一个框都没有的根因是
   `build_models` **没给聚集任务挂人形底座**（参考里 people_gather 是 `"base":"people"`，自己没有

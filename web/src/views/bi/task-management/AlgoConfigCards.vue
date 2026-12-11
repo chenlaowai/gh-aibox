@@ -73,6 +73,11 @@ const LEGACY_NAME_CODE: Record<string, string> = {
   '反光衣检测（空对地）_our': 'reflectivejacket_sky',
   '人数监控（人头）': 'head_count',
   '人数监控(人头)': 'head_count',
+  // 2026-12-11: the old 4-class helmet now uses the reference parameter codes
+  // (conf_thresh / keep_sec / repeat_sec), so the helmet_3cls_no_helmet* probe
+  // below no longer matches and the card vanished from 编辑任务.  Match by the
+  // .NET name (the dropdown has no code field) as a stable fallback.
+  '安全帽检测': 'helmet',
 }
 
 function inferAlgoCode(name: string, rows: any[]): string {
@@ -82,6 +87,13 @@ function inferAlgoCode(name: string, rows: any[]): string {
   if (has(/^helmet_v3/) || codes.includes('no_helmet_det_threshold') || codes.includes('helmet_det_threshold')) return 'helmet_v3'
   if (has(/^helmet_3cls_no_vest/)) return 'vest'
   if (has(/^helmet_3cls_no_helmet/)) return 'helmet'
+  // Old 4-class helmet with the reference codes: conf/nms/exceed + keep_sec +
+  // repeat_sec + crop_ratio (vest carries helmet_3cls_no_vest_* and is matched
+  // above, helmet_v3 carries helmet_v3_* / *_det_threshold and is matched
+  // earlier as well).
+  if (codes.includes('crop_ratio') && codes.includes('conf_thresh') &&
+      !has(/^helmet_v3/) && !has(/^safety_jacket_/))
+    return 'helmet'
   if (has(/^behavior_enable/) || has(/^people_ciga/) || codes.includes('calling_max_sec')) return 'smoking_call'
   if (has(/^cluster_/)) return 'people_gather'
   if (has(/^crowd_/)) return 'crowd_head'
