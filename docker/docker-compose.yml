@@ -28,6 +28,10 @@ services:
       AIDETECT_MAX_HIGHRES_TASKS: "36"
       AIDETECT_PREVIEW_INTERVAL_MS: "100"
       AIDETECT_NO_PREVIEW: "1"
+      # Local MP4 test channels play at up to 15 fps (= the single-preview
+      # budget).  5 fps made every MP4 channel look choppy next to a 25 fps
+      # camera; 0 = pure source rate.
+      AIDETECT_FILE_MAX_FPS: "0"
     volumes:
       - /data/CT/project/ai/models:/models:ro
       - /data/CT/project/ai/inference/save:/data/CT/project/ai/inference/save

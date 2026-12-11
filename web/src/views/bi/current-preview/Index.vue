@@ -17,6 +17,7 @@ const {
   isConnected,
   connect,
   sendKey,
+  switchKey,
   disconnect,
 } = usePreviewWebSocket()
 
@@ -142,7 +143,8 @@ watch(selectedKey, (newKey) => {
     }, 200)
 
     resetPendingState()
-    sendKey(newKey)
+    // 2026-12-11: 切通道用新连接，丢掉旧连接里可能积压的帧（见 hooks 注释）。
+    switchKey(newKey)
     startAbnormalDetection()
   }
 })
@@ -245,6 +247,12 @@ onMounted(async () => {
               <div class="relative h-full w-full">
                 <canvas ref="previewCanvas" class="h-full w-full object-contain object-left-top" />
                 <div v-if="showAgeDebug" class="absolute left-2 bottom-2 text-12px text-white bg-black/60 px-2 py-1 rounded">{{ frameAgeMs }}ms {{ fpsNow }}fps</div>
+                <!-- 2026-12-11: the watchdog rebuilds the connection after 5s
+                     without frames; tell the user instead of leaving a frozen
+                     picture that only a refresh used to fix. -->
+                <div v-if="!isConnected" class="absolute left-2 top-2 text-12px text-white bg-black/60 px-2 py-1 rounded">
+                  连接中断，正在重连…
+                </div>
               </div>
             </template>
             <div v-else class="h-full flex flex-col items-center justify-center gap-12px text-16px color-[rgba(255,255,255,0.65)] tracking-[0.5px]">

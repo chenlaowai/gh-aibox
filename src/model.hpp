@@ -172,11 +172,16 @@ inline std::vector<ModelSpec> make_model_specs(const std::string& root) {
     v.push_back({"behavior",
                  root + "/plugins/behavior.bmodel",
                  ModelType::YoloV5,
-                 {"吸烟", "打电话", "玩手机", "正常", "其他"},
-                 0,
-                 "抽烟打电话",
+                 // Production behavior.bmodel: five PART classes, not three
+                 // behaviours. 0=Phone 1=Hand 2=Mouth 3=Call 4=Smoke.
+                 {"手机", "手", "嘴", "打电话", "烟头"},
+                 4,
+                 "抽烟",
                  1,
-                 1.0f,
+                 // alpha=1/255 (production plugin normalisation).  The old 1.0
+                 // saturated every part class to ~1.0, which produced the wrong
+                 // Phone/Hand/Mouth/Call/Smoke decisions and stray part boxes.
+                 1.0f / 255.0f,
                  0.0f,
                  256,
                  256,
@@ -217,11 +222,16 @@ inline std::vector<ModelSpec> make_model_specs(const std::string& root) {
                  0.7f});    v.push_back({"smoking_call",
                  root + "/plugins/behavior.bmodel",
                  ModelType::YoloV5Crop,
-                 {"吸烟", "打电话", "玩手机", "正常", "其他"},
-                 2,
-                 "抽烟/打电话",
+                 // Production behavior.bmodel: five PART classes, not three
+                 // behaviours. 0=Phone 1=Hand 2=Mouth 3=Call 4=Smoke.
+                 {"手机", "手", "嘴", "打电话", "烟头"},
+                 4,
+                 "抽烟",
                  1,
-                 1.0f,
+                 // alpha=1/255 (production plugin normalisation).  The old 1.0
+                 // saturated every part class to ~1.0, which produced the wrong
+                 // Phone/Hand/Mouth/Call/Smoke decisions and stray part boxes.
+                 1.0f / 255.0f,
                  0.0f,
                  256,
                  256,

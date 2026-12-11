@@ -438,9 +438,15 @@ struct ModelConfig {
     float calling_keep_sec = 0.0f;
     float playing_keep_sec = 0.0f;
     float smoking_keep_sec = 1.0f;  // production smoking is short; call/play use 10s
-    float smoking_thresh = 0.5f;
-    float calling_thresh = 0.5f;
-    float phone_thresh = 0.5f;
+    // behaviour model: 5 "part" classes, each with its own threshold
+    // 0=Phone 1=Hand 2=Mouth 3=Call 4=Smoke (production people_*_threshold).
+    float smoking_thresh = 0.5f;   // people_ciga_threshold  (class 4)
+    float calling_thresh = 0.5f;   // people_call_threshold  (class 3)
+    float phone_thresh = 0.5f;     // people_phone_threshold (class 0)
+    float hand_thresh = 0.5f;      // people_hand_threshold  (class 1)
+    float mouth_thresh = 0.5f;     // people_mouth_threshold (class 2)
+    // 烟头尺寸过滤：烟头框对角线 / 画面宽度 > 该比例即判误检（生产 0.15）。
+    float cigarette_size_percent = 0.15f;
     float cluster_expand = 0.0f;  // people_gather cluster_width_expand_ratio
     int cluster_people = 0;       // people_gather cluster_people_threshold
     bool behavior_enable_smoking = true;
@@ -593,7 +599,12 @@ inline TaskConfig parse_task_config(const Json& root) {
                         if (code == "people_ciga_threshold") mc.smoking_thresh = t;
                         if (code == "people_call_threshold") mc.calling_thresh = t;
                         if (code == "people_phone_threshold") mc.phone_thresh = t;
+                        if (code == "people_hand_threshold") mc.hand_thresh = t;
+                        if (code == "people_mouth_threshold") mc.mouth_thresh = t;
                     }
+                    if (code == "cigarette_size_percent")
+                        mc.cigarette_size_percent =
+                            parse_float(c, "configValue", mc.cigarette_size_percent);
                     if (code == "people_thresh" || code == "crowd_thresh" ||
                         code == "head_thresh" || code == "helmet_det_threshold" ||
                         code == "threshold_for_head" ||

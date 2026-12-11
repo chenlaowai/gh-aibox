@@ -1,10 +1,243 @@
 <!-- pm:meta
-iteration: 96
-updated: 2026-12-09
+iteration: 100
+updated: 2026-12-11
 commit: -
 -->
 
 # 迭代台账
+
+### 迭代 100 — 2026-12-11 — 页面"过一会儿就卡死、刷新才恢复"：前端自愈看门狗（v1.4.49）
+
+- **现象**：Web 实时预览跑一段时间后画面停住，刷新浏览器立刻恢复，过一阵又停；后台检测/告警一直正常。
+- **定位**：
+  1. 后台确实正常（12/12 任务、合流 10fps、帧龄恒定），问题在前端页面。
+  2. 页面当时有三条"永久卡死"路径，且都只能靠刷新恢复：
+     - **半开连接**：WiFi 漫游/休眠后 TCP 静默死亡，浏览器不触发 `onclose`，
+       `readyState` 仍是 OPEN，页面不再收到帧也永不重连；
+     - **解码悬挂**：`createImageBitmap()` 若一直不 settle，`decoding` 永远是 true，
+       后续帧只进 pending 不落画；
+     - **重连放弃**：`maxReconnectAttempts=5`，25s 内失败 5 次就彻底放弃
+       （`BaseWebSocket` 还会和页面自己的重连逻辑各开一条 socket）。
+  3. 旧包还会在页面隐藏时发送 `pause`（服务端日志大量 `ws subscribe: pause`），
+     如果恢复时没补发当前通道，服务端就一直不推流 —— 也是一个"刷新才好"的来源。
+- **改动（前端为主）** `usePreviewWebSocket.ts`：
+  1. **帧看门狗**：连接 OPEN 且本连接已收到过帧的情况下，5s 无帧 → 主动关闭重连；
+  2. **解码看门狗**：单次 `createImageBitmap` 超过 3s → 重置解码管线；
+  3. **无限重连**：1/2/5/10/15s 退避、成功即复位，不再 5 次放弃；`autoReconnect: false`
+     交给 hook 统一管理（避免双 socket）；旧实例的 onclose 用实例身份判断，不会多开一条；
+  4. **唤醒即自检**：`visibilitychange`（可见）、`focus`、`pageshow`、`online` 时若画面已超 2s
+     未更新 → 重建连接；
+  5. **时钟基准滚动**：帧龄闸门的基准每 30s 重估，避免盒子校时/电脑休眠造成"所有帧都被判过期"
+     的永久冻结；
+  6. 页面左上角显示"连接中断，正在重连…"，不再让用户面对一张静止画面。
+- **改动（服务端）** `server.hpp`：WS 会话记录客户端最近消息时间；发送线程每秒检查，
+  120s 没收到客户端消息（页面每 30s 发 heartbeat）就关闭会话，释放预览需求与线程
+  （半开连接的幽灵会话以前会一直让任务空转渲染）。
+  注：beast 的 `expires_after` 只对异步读生效，同步 `ws_.read` 上无效，所以用发送线程侧检查。
+- **验证**：
+  - 浏览器真机脚本复现"静默断流"：t=8s 让服务端停止推流（订阅 pause）→ t=13s 看门狗自动重连
+    → 14s 起恢复 10fps，且只重连一次（无重复 socket）。
+  - 服务端：连接后不再发任何消息，120s 被关闭并 `preview demand -1`（日志
+    `ws session idle (no client message for 120s)`）。
+  - 部署后 12/12 任务 ok、合流 10fps、帧龄恒定。
+  - 前端构建通过、nginx 已切到新包（`Index-BHRQFdvJ.js`）。
+- **遗留**：真正"半开 TCP"无法在本机复现；已用"断开重连 + 唤醒自检"覆盖该场景。
+- **部署**：前端 `npm run build` + `dist` 备份切换；后端 `docker stop -t 5` → `docker cp` →
+  `docker start`（不要用 `docker restart`）。### 迭代 99 — 2026-12-11 — 单通道"越看越卡/时间差越来越大"根因：预览 LK 把解码线程拖到 4fps（v1.4.48）
+
+- **现象**：合流通道实时流畅；切到某个任务通道（安全帽检测）后画面卡顿，且与现实的
+  时间差越来越大；切回合流后发现合流画面"从旧时间点快速播放追上实时"（像是积压帧在补播）。
+- **定位过程（206.25 实测）**：
+  1. 服务端每会话队列只留 2 帧（drop-old），聚合器只保留 latest，`publish` 只发给当前
+     `task_id` 匹配的会话 —— **服务端不可能积压**；WS 抓帧显示帧龄恒定（±10ms）。
+  2. 用真浏览器（Playwright + 相同 client 逻辑）复现切换：单通道只收到 **3fps**，
+     合流 10fps，帧龄不变。
+  3. `/task/list` + 新增的 `pv stats` / `pv worker` 探针：解码 **4fps**（gapMs 230~280ms）、
+     渲染 4/s、worker 只忙 15%。
+  4. `preview path track_ms=236~264ms` —— 真相：单通道预览的 **LK 光流跟踪跑在解码线程**上
+     （2560→1280 VPP 缩放 + BGR 转换 + `clone()` 全图拷到 CPU + cvtColor + LK），
+     一开单通道就把解码从 25fps 拖到 4fps → 解码器/网关输入积压 → 画面越来越落后；
+     关掉单通道后解码恢复 25fps，积压被快速消化 = 用户看到的"加速补播"。
+- **改动**：
+  1. `task.hpp`：**LK 跟踪默认关闭**（`AIDETECT_PREVIEW_LK=1` 可开）。参考实现
+     （aibox-model-web）本来就没有光流，只有 3Hz 检测框；"目标框保持 1.5s"从只对文件通道
+     扩展到所有通道，避免 3Hz 框闪烁。`track_ms` 从 236~264ms 降到 **0~6ms**。
+  2. `task.hpp`：预览缓冲从双缓冲乒乓改为**三缓冲合并**（decode 线程不再因 worker 忙就丢帧，
+     而是写空闲缓冲后发布 pending；worker 永远渲染最新的那一帧）；RTSP 相机是突发送帧
+     （一口气 10 帧再停），旧的"忙就丢"导致每个突发只渲染 1 帧（~4fps）。
+  3. `task.hpp`：单通道加 token 上限 4（原 2），允许一个突发内多渲染几帧；
+     单通道被观看时该任务的合流瓦片预算降到 400ms（不再"两个都到期就丢掉瓦片"，
+     否则瓦片会冻结 —— 实测切回合流时瓦片停在 10 秒前）。
+  4. `server.hpp`：瓦片记录更新时间，**超过 2s 的瓦片不再画进合流**（画"任务未配置"占位），
+     避免切回合流时先看到几分钟前的旧画面。
+  5. **前端** `usePreviewWebSocket` / `baseWebSocket` / `current-preview`：
+     - 切换通道改为**断开旧连接、用新 key 建新连接**（旧 socket 里可能残留浏览器/TCP 缓冲）；
+     - 新增**相对帧龄闸门**：以本次连接见过的最小帧龄为基准，超 2s 的帧直接丢弃
+       （防止任何积压被"快放"出来）；
+     - `BaseWebSocket.connect()` 先关掉旧 socket（旧代码直接覆盖 `this.ws` 会泄漏连接，
+       服务端过期会话会一直占着 `all_N` 的需求位）。
+- **验证**：
+  - 安全帽检测单通道：解码 **25fps**（gapMs 40）、渲染 11~15/s、WS 收到 **12.9fps**
+    （修前 3.0fps）；播放 10s 后帧龄不增长。
+  - 合流：10fps，帧龄恒定；瓦片 OSD 3 秒内前进 5 秒（在播放，不是冻结）。
+  - 切换测试（merge→single 12s→merge）：切回后首帧帧龄与切走前一致（无积压），
+    瓦片在 1 帧内更新。
+  - 12/12 任务 ok，`trackMs` 0~6，`loadavg≈3.1`，无 ERROR/VPU 报错。
+  - 文件通道单通道仍是 13~14fps，抽烟"手拿烟"部件框正常。
+- **注意**：安全帽检测那台相机自身的 OSD 时钟比盒子慢约 10s（盒子上单通道和合流瓦片
+  都差同样的 10s，属相机时钟问题，不是链路延迟）；不能用它的 OSD 判断时延。
+- **部署方式（已验证不卡死）**：`docker stop -t 5 aidetect; docker cp <bin> aidetect:/app/aidetect;
+  docker start aidetect`。直接 `docker restart` 仍可能因 D 状态线程挂死（KI-069）。
+
+### 迭代 98 — 2026-12-10 — 抽烟部件框根因（alpha 1.0→1/255）+ 参数对齐 + MP4 实时播放（v1.4.46/47）
+
+- **需求**：
+  1. 图1（我们）检测框里的“小蓝框”是错的，图2（aibox-model-web）才对；把抽烟/打电话/玩手机
+     完全对齐，再复查其它算法；
+  2. 合流通道画面与现实同步，单任务通道画面时间慢几秒；查两者实现差异并优化。
+- **根因 1（抽烟部件框全错）**：`model.hpp` 里 `behavior` / `smoking_call` 两个 spec 的
+  **alpha 写成了 1.0**，而盒子上的参考实现（迭代 29）是 **1.0/255**（生产插件归一化）。
+  输入大了 255 倍 → 模型所有部件类都饱和到 0.9~1.0，于是同一帧被解出 Phone/Call/Smoke 全高，
+  画出“拨打/烟头/手机”一堆错位小蓝框。同一裁剪离线用参考代码跑出的是
+  `P/H/M/C/S = 0.001/0.81/0.2/0.0/0.3`（手主导、烟头 0.3），我们却是 `0.98/0.58/0.06/0.82/0.92`。
+  改成 1/255 后同一帧变成 `0.003/0.812/0.226/0.004/0.328`，与参考一致。
+- **根因 2（参数不一致）**：`.NET` 任务配置里五个部件阈值都是 **0.5**、且没有 hand/mouth/size 项；
+  参考/生产的默认是 `phone 0.32 / hand 0.33 / mouth 0.34 / call 0.31 / ciga 0.30`、
+  `cigarette_size_percent 0.15`。0.5 会把参考里 0.30~0.45 的烟头/打电话框全部滤掉。
+- **根因 3（MP4“时间比现实慢”）**：容器 `AIDETECT_FILE_MAX_FPS=15`，而测试片源是 **25fps**。
+  按 15fps 节流播放 = **0.6 倍速慢放**（实测 10 秒墙钟 OSD 只走了 6 秒；12 秒墙钟因循环回绕
+  反而倒退 4 秒）。合流瓦片与单通道取的是同一帧，所以两者其实一致，但都慢于现实；
+  单通道额外还有 4K 预览缩放 + 上一轮加的 device→device 拷贝（1080p）把解码线程压到 5~7fps，
+  看起来就更“慢/卡”。
+- **改动**：
+  1. `src/model.hpp`：behavior/smoking_call 的 alpha 改为 **1.0f/255.0f**。
+  2. `src/task.hpp`：
+     - 新增参考的 `_dedup_attr_boxes`（同标签 + IoU>0.6 只留分数最高）——部件框不再成堆；
+     - behavior 日志加 `max[P/H/M/C/S]` 与 `crop=`、每个部件框的 label+坐标（便于与参考逐帧对照）；
+     - **boat_life_jacket 按参考重写**：114% 外扩 + spec alpha 1.0 + `boat_class_scores`
+       （只统计框中心在有效内容区、且该格最高类 ≥ 阈值的格）+ `未穿 = 1 - class5 ≥ 阈值` +
+       已穿画蓝色救生衣框；删掉旧的 class3/alpha=1/255 分支、R/B 交换、0.15 救生衣类规则；
+     - **文件播放改回源帧率**：`AIDETECT_FILE_MAX_FPS` 默认 0（=源帧率，25fps 片就是 25fps），
+       另留 `file_hicap_fps_`（默认 0）。
+     - **预览缓冲改双缓冲乒乓**（`preview_buf_[2]`）：解码线程写 buffer i，把上一 tick 写好的
+       buffer i^1 交给 worker（VPP 作业必已排空）。删掉上一轮“每帧 device→device 拷贝做屏障”的做法——
+       4K 下这次 1080p 拷贝就是解码跟不上的主因；现在只多一帧（~40ms）延迟，底部彩条仍不复发。
+  3. `.NET` DB（`tb_algo_config` + 27 条任务 valueConfig，`data.db.bak_iter98` 备份）：
+     五个部件阈值改为 0.32/0.33/0.34/0.31/0.30，`cigarette_size_percent=0.15`。
+- **验证（206.25 实测）**：
+  - 行为：测试_1（抽烟_1）日志 `label=抽烟 parts=2 [手拿烟 743,213,782,267] [cig 750,203,764,219]`，
+    参考同视频 `手拿烟 751,222,791,269 / cig 761,212,782,230`（差 5~9px，源于人形框差异）；
+    测试_5（打电话）`label=打电话 parts=1 [拨打]`；测试_6（玩手机）`label=玩手机 parts=1 [手机]`；
+    截图 `docs/assets/iter98_*`。
+  - 参数：离线用参考代码在 抽烟_1/打电话/玩手机 上分别只出 `手拿烟/拨打/手机`，
+    与我们现在的输出一一对应；轮询 `/task/list` 模型列表、`model=smoking_call ... max[...]`
+    数值同量级。
+  - boat：参考在 已穿救生衣_1/_3 上同样输出一堆 `未穿戴救生衣 1.0`（wear=0），我们重写后
+    `boat_life_jacket threshold=0.3 wear=0 no=2~4`，与参考一致（模型本身在这批片子上就是误报）。
+  - MP4 实时：测试_1 单通道 10s 墙钟 OSD 走 **10s**（改前 6s）；`/task/list` gapMs
+    2.5K/4K@25fps = **40~41ms**；4096@7fps=146ms、4K@5fps=199ms（片源本身帧率）。
+  - 单通道 fps：抓帧 20s → 测试_1 **11~15fps**、测试_9 **14fps**（改前 6~7fps）。
+  - 同步：同一时刻抓单通道与 all_1 瓦片，OSD 分别为 13:11:01 / 13:11:00（差 <1s，即一帧）。
+  - 2.5K 底部彩条：乒乓缓冲后仍无彩条（测试_9 截图）。
+  - 12/12 任务 ok，`loadavg ≈3.5`，无 `VPU is hung`/`Failed to open codec`。
+- **部署注意（重要）**：本轮两次 `docker restart` 卡死（进程有 D 状态线程杀不掉），第二次只能
+  **重启整机**（20:26）才恢复；重启后容器以 ExitCode 255 停在 Dead，需要
+  `docker rm -f` + 从镜像重建 + `docker run`。另：`aibox-model-web`（10000 端口）**没有自启**，
+  重启后要 `cd /data/CT/project/ai/test/aibox-model-web && bash run.sh`。
+- **遗留**：测试_4 的源片本身就是 5fps/4K，播放 199ms/帧属于“源帧率”而不是卡顿；
+  行为算法近景正例（抽烟_1）已对齐，但“已穿救生衣”这批片子模型本身误报，需要换更清晰的素材。
+- **下轮建议**：① 部署脚本改成 `docker stop -t 5 && docker start` 并在卡死时自动识别“D 状态”；
+  ② 给 10000 端口参考应用加 systemd/rc.local 自启；③ 若再加 4K 通道，按 README 的 VPU 预算换子码流。
+
+### 迭代 97 — 2026-12-09 — 算法/可视化对齐 test/aibox-model-web（迭代 29 版）+ MP4 通道卡顿（v1.4.45）
+
+- **需求**：
+  1. 对照 `test/aibox-model-web`（盒子上 `/data/CT/project/ai/test/aibox-model-web`，
+     10000 端口，迭代 29 部署版）把各算法的逻辑/参数/可视化再对一遍；
+     重点解释并修复：测试_10 人框里多一个蓝框、测试_2/测试_9 完全不出框、抽烟/打电话误报。
+  2. 修复 MP4 测试视频通道画面卡顿（实时流流畅、MP4 通道卡）。
+- **重要前提（本轮发现）**：workspace 里的 `test/aibox-model-web` 是旧快照（11-30 以前的版本），
+  盒子上跑的是**迭代 29（12-09）**版：`detector.py` 66317→71780、`ai_models.py` 33333→41728、
+  `pipeline.py` 22720→38627、`renderer.py` 17501→19737。本轮以**盒子上的版本为权威**，
+  并已把 workspace 的 `test/aibox-model-web` 全量同步成盒子版（源码+docs+config，不含 video/）。
+- **根因**：
+  1. **测试_10 人框里的蓝框**：旧 C++ 的 deep 分块用 `people_big`(832×480) 且只做 NMS 0.5，
+     没有参考实现的 `_dedup_persons`“包含即并集”（交集/较小框 >0.75）；同一个工人在两个分块里
+     分别被检成“全身框 + 上半身框”，两框都被画出来 → 人框里套一个蓝框。
+     参考实现返回前会 `dedup_persons` + `nms(0.3)`。
+  2. **测试_2(4K)/测试_9(2.5K) 不出框**：旧 C++ 有 `deep = people_deep && w < 2500` 的分支，
+     `w>=2500` 时退化成 people 640×384 整帧 + 阈值 `threshold_for_people=0.5`；
+     4K 里人只有 78×109 模型像素、分数 0.32~0.51，绝大多数轮次 <0.5 → 不出框。
+     参考实现（迭代 29）deep 只判断开关、**任何分辨率都用 people 640×384 切 4 块**，
+     同一人 4K 分块里 0.62~0.66、2.5K 0.87，稳定出框。
+  3. **抽烟/打电话误报**：behavior.bmodel 是 **5 个“部件”类**：
+     `0=Phone 1=Hand 2=Mouth 3=Call 4=Smoke`，每类独立阈值
+     （people_phone/hand/mouth/call/ciga_threshold=0.32/0.33/0.34/0.31/0.30）。
+     旧 C++ 按旧文档把它当“3 种行为 0=吸烟 1=打电话 2=玩手机”，
+     **把 class0(Phone) 报成“抽烟”**，class3(Call) 完全忽略；裁剪也是 110%w×60%h 而不是
+     参考的“整宽 + 上半 50%”，且没有烟头尺寸过滤/部件框。
+     盒子上参考实现在测试_1 视频上报的是 `打电话 0.33`，旧 C++ 同时刻会把 Phone 报成抽烟。
+  4. **可视化**：旧 C++ 所有框 2px、pending 也用红底板、无 pending 已持续秒数、
+     无行为部件框、confirmed 标签在“上报间隔内”被隐藏（只剩红框）。
+     参考：人形底座 1px/头框与部件框 2~3px、pending 蓝底板 + 已持续 Ns、confirmed 红底板常显、
+     V3 confirmed 时人形框仍蓝只有头框红、行为部件框（手/手机/拨打/烟头）蓝色带字。
+  5. **MP4 卡顿**：三处叠加——① 容器 `AIDETECT_FILE_MAX_FPS=5`，而测试片源是 6~25fps，
+     25fps 片被压到 5fps；② MP4 单通道仍跑 LK 光流跟踪，704×576 实测 `trackMs≈130ms/次`
+     （两次金字塔 LK + BGR/灰度转换，且要等 VPP），把 preview 线程压到 ~5fps；
+     ③ 只要有 pending 目标就整段时间走 CPU `render_jpeg`（toMAT + libjpeg q95，帧大 ~40%）。
+  6. **2.5K 底部彩条（回归）**：`bmcv.vpp_resize` 返回后 CDMA/VPP 作业未必写完，
+     preview worker 在另一个线程对同一个 `preview_img_` 做 `vpp_convert_format`，
+     未写到的底部若干行被当成 NV12 色度解出彩色噪声。
+- **改动**：
+  1. `src/model.hpp`：behavior/smoking_call 的类别名改为 `手机/手/嘴/打电话/烟头`；
+     底座改为 always `people.bmodel`（people_big 仅保留兼容，任务里出现也会被换成 people）。
+  2. `src/task.hpp`（检测/后处理）：
+     - `run_detection`：deep 只看开关、**任意分辨率 4 块 0.6 瓦片 + people 640×384**，
+       去掉 `w<2500` 门限/整帧兜底/people_big 换模型；分块后 `dedup_persons` + `nms(0.3)`，
+       几何过滤后再 `dedup_persons`。
+     - 新增 `dedup_persons`（分数优先、包含即并集）、`plausible_person`。
+     - `postprocess_behavior` 重写：5 类、每类阈值、**按类 NMS**、输出部件框。
+     - behavior 主逻辑按参考：整宽+上半 50% 裁剪、烟头对角线/画面宽 > `cigarette_size_percent` 过滤、
+       抽烟=有烟头框、打电话=有 Call 框、玩手机=Phone 框且不与 Call 重叠；
+       优先级 抽烟>打电话>玩手机，keep 分别 1s/10s/10s；部件框（手/手机/拨打/烟头）走蓝色底座框。
+     - 人员聚集改为参考的“按人形框宽×2.5 扩成正方形候选区 + 贪心聚类 + 组内≥N 输出并集框”，
+       不再给每个人贴“人员聚集”。
+     - 渲染：底座人形 1px、V3 头框 2/3px、V3 confirmed 时人形框保持蓝、pending 用蓝底板 +
+       “已持续 Ns”、confirmed 红底板常显、行为部件框蓝色带字；新增 `blue_plate_bm`；
+       待确认/动态标签板首次使用时用 FreeType 现渲染并缓存。
+     - 单通道统一走设备快路径（不再因 pending 切 CPU `render_jpeg`）。
+     - MP4：`AIDETECT_FILE_MAX_FPS` 默认 10→**15**；文件通道跳过 LK 光流（只保留跟踪状态机 +
+       1.5s 目标框保持），预缩放后 device→device 拷到 `preview_img2_` 再交给 worker（VPP 完成屏障）。
+  3. `src/common.hpp`：新增 `hand_thresh/mouth_thresh/cigarette_size_percent` 解析。
+  4. `docker/docker-compose.yml`：显式 `AIDETECT_FILE_MAX_FPS: "15"`。
+  5. `tools/gen_label_plates.cpp`：部件标签（手拿烟/嘴叼烟/烟头/手机/拨打）加入底板清单。
+  6. `test/aibox-model-web/`：从盒子同步到迭代 29 版（下轮对齐以它为准）。
+- **验证（206.25 实测）**：
+  - 构建：`cmake --build build/aidetect -j8` → 通过（2,354,096 → 2,349,976 字节，v1.4.44/45 镜像）。
+  - 11/11 任务 running/ok；`base people deep=1 boxes=2~8 best=0.6~0.93`（测试_2 4K 从“几乎不出框”
+    变 `boxes=2 best=0.66`，测试_9 `boxes=1 best=0.87`）。
+  - 测试_10 预览：4 个人各 1 个蓝人形框 + 头盔蓝头框，中间未戴帽者**蓝色人形框 + 红色头框 +
+    “未戴安全帽”红底板**，人框内不再有第二个蓝框（与参考截图同构）。
+  - 测试_2/测试_9 预览：出现人形蓝框 + 红头框 + 标签（截图 `docs/assets/iter97_*`，见下）。
+  - MP4 帧率（WS `/ws/frame` 抓帧统计）：测试_10 **13~15fps**（改前 4.3~5）、测试_9 10~14fps、
+    测试_2 4~6fps（片源 6fps，等于片源）；解码 `gapMs` 199→40~165。
+  - 抽烟/打电话：临时给测试_1 挂 `smoking_call`（DB 加一行，验证后已删）→
+    热更新 `models=3`、日志 `label=玩手机 score=0.687`、`label=打电话 score=0.334 parts=2`；
+    同一视频参考实现（盒子 10000 端口同源码）离线跑出 `打电话 0.33`，类别一致；
+    恢复后 `models=2`。
+  - 2.5K 底部彩条：加 hand-off 缓冲后测试_9 预览整帧干净（截图对比）。
+  - 负载：11 任务、`loadavg 2.56/2.80/2.20`（改前 6.5~8.3，去掉文件通道 LK 后下降）。
+- **遗留/注意**：
+  - 部署期间容器停了约 8 分钟，宿主看门狗（`aidetect_watchdog.timer`，health 连续失败→docker restart→
+    sysrq-b）把**整机重启**了一次（20:32，uptime 归零）。以后部署要么先 `systemctl stop
+    aidetect_watchdog.timer`，要么把停机控制在 2 分钟内。
+  - boat_life_jacket 仍是旧逻辑（class3/alpha=1.0 分支），参考迭代 29 已改成
+    `class5 已穿概率、未穿=1-class5、已穿画救生衣框`；当前只有“安全帽检测”一路启用 boat，下轮再对齐。
+  - 行为算法只用测试_1（远景小人）验证到“打电话/玩手机”标签与参考一致，
+    还没有近景抽烟正例视频做端到端确认（模型 Smoke 类阈值 0.30、烟头尺寸过滤已按参考实现）。
+  - 实时相机通道仍保留 LK 跟踪（10fps 预算够）；如后续相机也卡，可按同样方式按源类型关 LK。
+- **下轮建议**：① boat 按参考 `boat_class_scores/class5` 重写并复验“安全帽检测”通道；
+  ② 找一段近景抽烟视频，回归 Smoke/Call/Phone 三类标签；③ 把“部署前停看门狗”写进部署脚本。
 
 ### 迭代 96 — 2026-12-09 — 单通道时间流速仍偏慢：浏览器缓存了旧前端（v1.4.43 + nginx + web）
 

@@ -36,6 +36,8 @@ int main(int argc, char** argv) {
         // V3 / old helmet / vest / boat / gather / behaviour.
         "未戴安全帽", "未佩戴安全帽", "未穿反光衣", "未穿戴救生衣",
         "人员聚集", "抽烟", "打电话", "玩手机",
+        // behaviour part labels (iteration 97): drawn as small blue plates.
+        "手拿烟", "嘴叼烟", "烟头", "手机", "拨打",
         // Legacy Damo algorithms kept for compatibility.
         "未穿救生衣", "未穿安全帽", "抽烟行为", "抽烟打电话", "人员",
         "抽烟/打电话", "抽烟/玩手机", "打电话/玩手机", "抽烟/打电话/玩手机",

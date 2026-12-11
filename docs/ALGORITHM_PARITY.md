@@ -190,3 +190,55 @@ get_boxes_from_any_detection(...)
   base 蓝框与组代表框 IoU>0.4 抑制；标签按框顶向上堆叠、pending 带倒计时。
 - 已知偏差：boat 2560 的 R/B 交换变体未实现（KI-055）；2560 的 people 全帧分数
   受软/硬解码差异影响（KI-056）。
+
+## 7. 2026-12-09 与盒子迭代 29 版重新对齐（迭代 97，v1.4.44/45）
+
+> 权威参考改为**盒子上部署的** `test/aibox-model-web`（迭代 29，10000 端口）。
+> workspace 里的旧副本已同步成该版本；第 6 节里与本轮冲突的条目以本节为准。
+
+| 项 | 迭代 29（盒子参考） | 本轮 C++（已对齐） |
+|---|---|---|
+| 底座模型 | **始终 people.bmodel 640×384**；deep 不换 people_big | 同（people_big 只保留兼容，任务里出现会被换成 people） |
+| deep 分块 | **只看 `enable_people_deep_mode`**，任意分辨率 4 块 0.6、20% 重叠；分块后 `dedup_persons` + `nms(0.3)`；无 `w<2500` 门限、无整帧兜底 | 同 |
+| 人形去重 | 分数优先；交集/较小框 >0.75 取并集；IoU>0.45 丢弃 | 同（`dedup_persons`） |
+| 几何过滤 | 20×20、aspect 0.12~1.6、h≤0.92H、w≤0.80W、area≤30% | 同（`plausible_person`） |
+| behavior 类 | **5 个部件类**：0=Phone 1=Hand 2=Mouth 3=Call 4=Smoke；后 5 列已是 0..1 概率 | 同 |
+| behavior 阈值 | 每类独立：Phone 0.32 / Hand 0.33 / Mouth 0.34 / Call 0.31 / Smoke 0.30（生产 people_*_threshold，任务未配默认 0.5） | 同（新增 hand/mouth/cigarette_size_percent 解析） |
+| behavior 裁剪 | 人形**整宽 + 上半 50%**（不外扩） | 同 |
+| behavior 判定 | 烟头对角线/画面宽 > `cigarette_size_percent`(0.15) 过滤；抽烟=有烟头框；打电话=有 Call 框；玩手机=Phone 且不与 Call 重叠；优先级 抽烟>打电话>玩手机，keep 1/10/10s | 同 |
+| behavior 画框 | 人形框 + 部件小蓝框（手拿烟/嘴叼烟/烟头/手机/拨打） | 同 |
+| people_gather | 人形框宽×`cluster_width_expand_ratio`(2.5) 扩成正方形（y 取人形框顶）；严格相交贪心归组；组内≥`cluster_people_threshold`(3) 输出组内并集一个框 | 同（不再给每个人贴“人员聚集”） |
+| 可视化 | 底座人形 1px；V3 头框 2/3px；V3 confirmed 只红头框、人形框仍蓝；pending 蓝底板 + **已持续 Ns**（正数）；confirmed 红底板常显（不受上报间隔抑制）；部件框蓝底 | 同 |
+| 待确认标签 | 蓝底板 + 已持续秒数 | 同（`countdown_s` 语义改为已持续秒，动态底板现渲染并缓存） |
+| 单通道渲染 | 无 LK 光流，3Hz 检测框直接画 | 文件通道同（无 LK，保留跟踪状态机 + 1.5s 框保持）；实时相机保留 LK |
+
+- 仍是旧的：`boat_life_jacket` 未按迭代 29 的 `class5` 语义重写（下轮）。
+- 仍未覆盖：近景抽烟正例端到端回归（测试_1 只验证到 Phone/Call 不串类）。
+
+## 8. 2026-12-10 迭代 98：behavior 与 boat 的最终口径
+
+| 项 | 迭代 29 参考（盒子 10000） | 本轮 C++ |
+|---|---|---|
+| behavior 预处理 | **alpha = 1/255**（插件归一化），256×256，csc=False | 同（此前误写 1.0，导致五类全饱和、部件框乱画） |
+| behavior 类 | 0=Phone 1=Hand 2=Mouth 3=Call 4=Smoke，后 5 列是 0..1 概率 | 同 |
+| behavior 阈值 | phone 0.32 / hand 0.33 / mouth 0.34 / call 0.31 / ciga 0.30；`cigarette_size_percent` 0.15 | 同（.NET `tb_algo_config` + 27 条任务 valueConfig 已从 0.5 改成这些值） |
+| behavior 裁剪 | 人形框整宽 + 上半 50%，不外扩 | 同 |
+| 部件框 | 手拿烟/嘴叼烟（手框）+ 烟头（未并手/嘴时）+ 手机 + 拨打；**同标签 IoU>0.6 只留最高分** | 同（新增 `_dedup_attr_boxes` 等价实现） |
+| boat | alpha=1.0，114% 外扩；`boat_class_scores` 只统计“框中心在有效内容区且该格最高类≥阈值”的格；`未穿 = 1 - class5 ≥ 阈值`；已穿画蓝色救生衣框 | 同（删掉 class3/alpha=1/255 旧分支、R/B 交换、0.15 规则） |
+| 文件播放 | 源帧率（25fps 片 = 25fps） | 同（`AIDETECT_FILE_MAX_FPS=0`）；预览层自己抽到 10~15fps |
+| 预览缩放 | ffmpeg 解码时缩到预览宽 | 同效果（VPP 缩到 1280×720/1920×1080，双缓冲乒乓） |
+
+- 已知：`已穿救生衣_1..5` 这批素材上，参考实现同样输出大量 `未穿戴救生衣`（模型误报），
+  我们与参考一致，不是逻辑偏差。
+- 仅剩的小差异：`people_gather` 在任务配置**缺少 keep_sec** 时我们回落到 3s（参考默认 5s）；
+  任务配置里有 keep_sec 时按配置走（`.NET` 会下发）。当前没有任务启用 gather，故未为此单独重启部署。
+## 9. 2026-12-11 迭代 99：预览链路与参考实现对齐
+
+| 项 | aibox-model-web（参考） | C++（迭代 99 后） |
+|---|---|---|
+| 预览框来源 | 只画 3Hz 检测结果，帧间保持 | 同（LK 光流默认关闭，`AIDETECT_PREVIEW_LK=1` 才启用） |
+| 框保持 | 目标框保持到下一轮检测 | 同（1500ms 保持，所有通道） |
+| 单通道预览帧率 | 由解码/编码能力决定（参考约 10~15fps） | 安全帽检测（RTSP 2.5K）12.9fps，MP4 2.5K 13~15fps |
+| 合流墙 | 10fps 合成 | 同（10fps） |
+| 解码线程负担 | 预览编码在独立线程 | 同（预览 worker 线程；解码线程只做 1 次 VPP 缩放，track_ms 0~6ms） |
+| 帧积压 | 不排队，只留最新 | 同（服务端每会话 2 帧 drop-old；前端 2s 相对帧龄闸门 + 切通道重建连接） |

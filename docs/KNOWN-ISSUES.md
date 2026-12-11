@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 91
-updated: 2026-12-05
+iteration: 99
+updated: 2026-12-11
 commit: -
 -->
 
@@ -667,3 +667,60 @@ commit: -
 - 下一步（如果还要更接近 0）：把"连续 2 次软重连失败"也改成不重建，只保留网关重试；
   或把 decoder 生命周期做成进程级池（一个 decoder 换 URL 而不是重建对象）——后者需要
   sail 支持，风险较高。
+
+## 迭代 97 新增
+
+### KI-066 部署重启 aidetect 会触发宿主看门狗整机重启
+
+- 现象：`docker cp` 新二进制 + `docker restart aidetect` 后，容器 ExitCode 255、`docker ps` 为空，
+  `uptime` 归零（2026-12-09 20:32 整机重启）。
+- 原因：`aidetect_watchdog.timer`（每分钟）连续 3 次 `/health` 失败会 `docker restart`，
+  仍失败则 `sysrq-b` 强制重启整机；本次容器停机约 8 分钟，被判定为"服务死了"。
+- 处理：部署前 `sudo systemctl stop aidetect_watchdog.timer`，部署+验证后
+  `sudo systemctl start aidetect_watchdog.timer`；或把停机控制在 2 分钟内。
+- 注意：镜像/二进制本身没问题，重启后 11/11 任务自动 reconcile 恢复。
+
+### KI-067 boat_life_jacket 仍是迭代 29 之前的旧判定
+
+- 参考迭代 29 已改成 `class5=已穿概率`、`未穿=1-class5`、已穿额外画"救生衣框"；
+  我们仍保留 `w<2500 or >=3000 → class3/alpha=1.0` 的旧分支。
+- 当前只有“安全帽检测”一路启用 boat，预览里能看到人形框但未穿判定语义与参考不同；
+  迭代 98 按 `boat_class_scores/class5` 重写后再复验。
+
+### KI-068 近景抽烟正例未回归
+
+- behavior 5 类/每类阈值/烟头尺寸过滤已按参考实现落地，但只用测试_1（远景小人）验证到
+  `打电话/玩手机` 标签与参考一致；没有近景抽烟视频确认 `Smoke` 类能被过滤条件放过。
+
+## 迭代 98 新增
+
+### KI-069 `docker restart` 可能卡死（D 状态线程），需要重启整机
+
+- 现象：`docker cp` 新二进制后 `docker restart aidetect` 挂住，`docker ps` 仍显示 Up 但
+  `docker exec` 报 “container that has stopped”；宿主的 watchdog 再 `docker restart -t 10` 也挂住；
+  最终只能 `sudo reboot`。重启后容器以 ExitCode 255 停在 Dead，要 `docker rm -f` + 重建镜像/容器。
+- 原因：进程里有 D 状态线程（VPU/JPU ioctl 未返回）时，SIGKILL 也无法让容器退出。
+- 处理/建议：部署脚本先 `docker stop -t 5`（优雅停），失败再 `docker rm -f`；
+  卡死时直接重启整机最快（本机 watchog 也可能这么做）。
+- 注意：`aibox-model-web`（10000 端口）**没有自启**，重启后要
+  `cd /data/CT/project/ai/test/aibox-model-web && bash run.sh`。
+
+### KI-070 已穿救生衣样本上 boat 模型本身误报
+
+- 参考实现（aibox-model-web 迭代 29）在同一批 `已穿救生衣_*.mp4` 上也输出大量
+  `未穿戴救生衣 1.0`（wear=0），所以这是模型/素材问题，不是逻辑偏差；
+  我们重写 boat 后行为与参考一致。需要换更清晰的“已穿/未穿”素材再回归。
+## 迭代 99 新增
+
+### KI-071 安全帽检测相机的 OSD 时钟比盒子慢约 10 秒
+
+- 现象：该 RTSP 相机画面左上角时间比盒子墙钟慢 9~10s（同一时刻抓单通道与合流瓦片
+  都是同样的 10s），所以**不能用它的 OSD 判断预览时延**；内容本身是实时的
+  （WS 帧龄恒定、解码 25fps）。
+- 处理：需要绝对时间校准就给相机做 NTP/校时，或在盒子上把 OSD 关掉/覆盖。
+
+### KI-072 `docker restart` 仍可能挂死，部署请用 stop+cp+start
+
+- 已验证安全的部署序列：`docker stop -t 5 aidetect` → `docker cp <bin> aidetect:/app/aidetect`
+  → `docker start aidetect`（本轮多次部署均未挂死）。`docker restart` 仍可能因
+  D 状态线程卡住（见 KI-069）。

@@ -33,7 +33,9 @@ public:
     WsSession(beast::websocket::stream<beast::tcp_stream>&& ws, StreamHub& hub,
               SubCallback on_sub, SubCallback on_unsub)
         : ws_(std::move(ws)), hub_(hub), on_sub_(std::move(on_sub)),
-          on_unsub_(std::move(on_unsub)) {}
+          on_unsub_(std::move(on_unsub)) {
+        last_client_msg_ms_ = now_ms();
+    }
     ~WsSession() {
         stop();
         if (sender_.joinable()) sender_.join();
@@ -45,13 +47,18 @@ public:
         while (!stopped_) {
             beast::error_code ec;
             ws_.read(buffer, ec);
-            if (ec) break;
+            if (ec) {
+                log_info("ws session read error: " + ec.message());
+                break;
+            }
+            last_client_msg_ms_ = now_ms();
             std::string msg = beast::buffers_to_string(buffer.data());
             buffer.consume(buffer.size());
             if (msg == "heartbeat") continue;
             subscribe(msg);
         }
         stop();
+        log_info("ws session closed");
     }
 
     void send(const std::shared_ptr<std::vector<unsigned char>>& packet) {
@@ -68,6 +75,7 @@ public:
         std::lock_guard<std::mutex> lk(m_);
         return task_id_;
     }
+
 
     void stop() {
         std::string old_id;
@@ -107,8 +115,24 @@ private:
             std::shared_ptr<std::vector<unsigned char>> packet;
             {
                 std::unique_lock<std::mutex> lk(q_m_);
-                cv_.wait(lk, [this] { return stopped_ || !q_.empty(); });
+                cv_.wait_for(lk, std::chrono::seconds(1),
+                             [this] { return stopped_ || !q_.empty(); });
                 if (stopped_ && q_.empty()) break;
+                // 2026-12-11 (iteration 100): reap a session whose client
+                // vanished without a FIN/RST (laptop sleep, WiFi roam, page
+                // killed).  The page sends "heartbeat" every 30s, so 120s of
+                // client silence means nobody is there; the ghost session used
+                // to keep its preview demand forever (tasks kept rendering for
+                // no viewer) and pinned one server thread.  The check must run
+                // even while frames keep flowing (the first version only ran on
+                // an empty queue and therefore never fired).
+                if (now_ms() - last_client_msg_ms_.load() > 120000) {
+                    lk.unlock();
+                    log_info("ws session idle (no client message for 120s), closing");
+                    stop();
+                    break;
+                }
+                if (q_.empty()) continue;
                 packet = q_.front();
                 q_.pop_front();
             }
@@ -130,6 +154,7 @@ private:
     std::mutex m_;
     std::string task_id_;
     bool subscribed_ = false;
+    std::atomic<int64_t> last_client_msg_ms_{0};
     std::mutex q_m_;
     std::condition_variable cv_;
     std::deque<std::shared_ptr<std::vector<unsigned char>>> q_;
@@ -307,6 +332,7 @@ public:
             std::lock_guard<std::mutex> lk(g.m);
             g.is_status[slot] = false;
             g.is_empty[slot] = false;
+            g.tile_ms[slot] = now_ms();
             g.dirty = true;
         }
         g.cv.notify_one();
@@ -337,6 +363,10 @@ private:
         std::array<std::shared_ptr<std::vector<unsigned char>>, 9> status_src;
         std::array<bool, 9> is_status{};
         std::array<bool, 9> is_empty{};  // paint the "no task" placeholder
+        // Last live-tile timestamp per slot.  A tile older than the staleness
+        // limit is not painted: without this, re-opening the merge wall showed
+        // the frozen grid from when the viewer left and then "caught up".
+        std::array<int64_t, 9> tile_ms{};
         // Guards the device canvas: task threads copy their tile in, the
         // composer thread encodes it.  Never held together with m.
         std::mutex canvas_m;
@@ -394,6 +424,7 @@ private:
             const int64_t t_loop = now_ms();
             std::array<std::shared_ptr<std::vector<unsigned char>>, 9> st;
             std::array<bool, 9> is_status{}, is_empty{};
+            std::array<int64_t, 9> tile_ms_snapshot{};
             {
                 std::unique_lock<std::mutex> lk(groups_[g].m);
                 if (!was_active) {
@@ -410,6 +441,7 @@ private:
                 st = groups_[g].status_src;
                 is_status = groups_[g].is_status;
                 is_empty = groups_[g].is_empty;
+                tile_ms_snapshot = groups_[g].tile_ms;
             }
             const int64_t t_got = now_ms();
             int64_t now = now_ms();
@@ -432,6 +464,14 @@ private:
                     const int x = (i % 3) * 640;
                     const int y = (i / 3) * 360;
                     if (is_empty[i]) {
+                        bmcv.image_copy_to(placeholder_bm, canvas, x, y);
+                        continue;
+                    }
+                    // A live tile frozen for more than 2s (the viewer left and
+                    // the task stopped rendering tiles) must not be shown as if
+                    // it were current: paint the placeholder until it refreshes.
+                    if (!is_status[i] && tile_ms_snapshot[i] > 0 &&
+                        now_ms() - tile_ms_snapshot[i] > 2000) {
                         bmcv.image_copy_to(placeholder_bm, canvas, x, y);
                         continue;
                     }

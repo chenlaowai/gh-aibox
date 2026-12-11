@@ -88,6 +88,21 @@ export class BaseWebSocket<T = any> {
       this.manualClose = false
       console.log('正在连接WebSocket:', this.url)
 
+      // 2026-12-11: never leak an old socket.  Overwriting this.ws used to leave
+      // the previous connection open (and still subscribed on the server), so a
+      // stale session kept demanding merge tiles / queuing frames.
+      if (this.ws) {
+        try {
+          this.ws.onopen = null
+          this.ws.onmessage = null
+          this.ws.onerror = null
+          this.ws.onclose = null
+          this.ws.close()
+        }
+        catch { /* ignore */ }
+        this.ws = null
+      }
+
       this.ws = new WebSocket(this.url)
       this.ws.binaryType = this.options.binaryType || 'blob'
 

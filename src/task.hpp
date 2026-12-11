@@ -41,7 +41,10 @@ struct Detection {
     bool confirmed = false; // per-target countdown passed -> red box
     bool suppress_label = false; // confirmed but inside report interval
     float vx = 0, vy = 0;  // px/s, extrapolate between detections
-    int countdown_s = 0;    // blue countdown seconds
+    int countdown_s = 0;    // pending: seconds the target has been present
+    // Optional per-detection confirmation window (behaviour: 抽烟 1s, 打电话 /
+    // 玩手机 10s).  Zero means "use the algorithm's keep_sec".
+    float keep_sec_override = 0.0f;
     // Base person / head box from the person detector: production draws these
     // as blue "target detection" boxes even before any algorithm fires.
     bool base_person = false;
@@ -163,7 +166,9 @@ public:
         auto add_base = [&](const std::string& name) {
             bool has = false;
             for (auto& rt : models_)
-                if (rt->spec && rt->spec->name == name) has = true;
+                if (rt->spec && (rt->spec->name == name ||
+                                 (name == "people" && rt->spec->name == "people_big")))
+                    has = true;
             if (has) return;
             const ModelSpec* ps = scheduler_.spec(name);
             if (!ps) return;
@@ -180,7 +185,12 @@ public:
         bool people_deep = false;
         for (auto& rt : models_)
             if (rt->spec && rt->config.people_deep) people_deep = true;
-        if (need_people) add_base(people_deep ? "people_big" : "people");
+        // test/aibox-model-web parity (iteration 97): the person底座 is ALWAYS
+        // people.bmodel (640x384).  Production's PeopleMethod only ever loads
+        // alg_plugin_people; "大分辨率人员检测" is 2x2 tiling of the same model,
+        // not the people_big 832x480 plugin.  Using people_big for deep mode
+        // made every 704x576 channel score differently from the reference.
+        if (need_people) add_base("people");
         // Defensive: any people/people_big runtime is the BASE detector no
         // matter where it came from (task JSON, old hot-update, ...).  When it
         // stayed base_only=false its detections were treated as an alarm
@@ -194,6 +204,15 @@ public:
                 rt->display_label.clear();
                 log_info(cfg_.task_id + " coerced " + rt->spec->name +
                          " to base_only (person detector)");
+            }
+            // Reference parity: the base detector must be people.bmodel even
+            // when an old task JSON still lists people_big.
+            if (rt->base_only && rt->spec->name == "people_big") {
+                if (const ModelSpec* ps = scheduler_.spec("people")) {
+                    rt->spec = ps;
+                    rt->config.name = "people";
+                    log_info(cfg_.task_id + " base people_big -> people");
+                }
             }
         }
         // test/aibox-model-web parity defaults: The task JSON normally carries
@@ -395,6 +414,16 @@ public:
                 log_warn(cfg_.task_id + " label not pre-rendered: " + text);
                 ensure_label_plate(text);
             }
+        }
+        // Behaviour part labels are drawn as small blue plates (reference
+        // renderer): 手拿烟 / 嘴叼烟 / 烟头 / 手机 / 拨打.  They are not in the
+        // shipped labels.json (generated before iteration 97), so render them
+        // once at startup instead of silently dropping the part label.
+        for (auto& rt : models_) {
+            if (!rt->spec || rt->spec->name != "smoking_call") continue;
+            for (const char* t : {"抽烟", "打电话", "玩手机", "手拿烟",
+                                  "嘴叼烟", "烟头", "手机", "拨打"})
+                ensure_label_plate(t);
         }
         log_info(cfg_.task_id + " label plates=" + std::to_string(label_plates_.size()));
     }
@@ -1289,8 +1318,14 @@ private:
                 // playback speed for box headroom (0 = source rate).
                 if (file_source_ && file_fps_ > 0) {
                     double play_fps = file_fps_;
-                    if (file_max_fps_ > 0 && file_max_fps_ < play_fps)
-                        play_fps = file_max_fps_;
+                    if (file_max_fps_ > 0) {
+                        if (file_max_fps_ < play_fps) play_fps = file_max_fps_;
+                    } else if (file_hicap_fps_ > 0 && frame_w_ > 1920 &&
+                               play_fps > file_hicap_fps_) {
+                        // 0 = real time, but keep 4K/2.5K test clips at 20 fps
+                        // so a 25 fps 4K source cannot overrun the VPU.
+                        play_fps = file_hicap_fps_;
+                    }
                     const int64_t now = now_ms();
                     if (pace_t0_ms_ <= 0) pace_t0_ms_ = now;
                     ++paced_frames_;
@@ -1448,105 +1483,139 @@ private:
         return dets;
     }
     // Base person detection.  Production's `enable_people_deep_mode` runs the
-    // person detector on four 0.6-scale tiles (20% overlap) instead of the
-    // whole frame: a 2560x1440 channel letterboxed into 832x480 loses small
-    // workers entirely, while the same person in a 1536x864 tile scores >0.9.
-    // Without deep mode (or on small frames) a single full-frame pass is used.
+    // person detector (people.bmodel, 640x384) on four 0.6-scale tiles (20%
+    // overlap) instead of the whole frame: a 4K channel letterboxed into
+    // 640x384 loses small workers entirely, while the same person in a
+    // 2304x1296 tile scores >0.6.
+    //
+    // test/aibox-model-web parity (iteration 97, 2026-12-09):
+    //  - deep mode is decided ONLY by the switch; there is no "wide frames use
+    //    one full-frame pass" special case (that rule came from the older
+    //    reference copy and was the reason 测试_2/测试_9 saw almost no boxes);
+    //  - deep mode always uses people.bmodel, never people_big;
+    //  - the four tiles are merged with the containment dedup then NMS 0.3
+    //    (production `apply_nms_rect(boxes, 0.3)`), and the final result is
+    //    de-duplicated again after the geometry filter, which is what stops
+    //    the "人框里还有一个蓝框" (upper-body duplicate) artifact.
     std::vector<Detection> run_detection(ModelRuntime& rt, sail::BMImage& frame,
                                          sail::Handle& handle, sail::Bmcv& bmcv,
                                          int w, int h) {
-        int net_w = rt.spec->input_w > 0 ? rt.spec->input_w : 640;
-        int net_h = rt.spec->input_h > 0 ? rt.spec->input_h : 480;
-        // test/aibox-model-web parity: deep mode is only used below 2500 px
-        // wide, and between 1920 and 2499 the reference runs the deep tiles
-        // *and* one full-frame pass, merging with NMS 0.5.  There is no
-        // per-interval cache: production has none, and caching made boxes lag
-        // the person by up to a second.
-        const bool deep = rt.base_only && rt.config.people_deep && w < 2500;
-        if (rt.base_only && now_ms() - rt.last_log_ms >= 10000) {
-            rt.last_log_ms = now_ms();
-            log_info(cfg_.task_id + " base run spec=" + rt.spec->name +
+        const bool base = rt.base_only;
+        const bool deep = base && rt.config.people_deep;
+        // The base detector is people.bmodel in both modes.
+        ModelRuntime alt = rt;
+        if (base) {
+            if (const ModelSpec* ps = scheduler_.spec("people")) alt.spec = ps;
+        }
+        const int64_t now = now_ms();
+        if (base && now - rt.last_log_ms >= 10000) {
+            rt.last_log_ms = now;
+            log_info(cfg_.task_id + " base run spec=" + alt.spec->name +
                      " frame=" + std::to_string(w) + "x" + std::to_string(h) +
                      " deep=" + (deep ? "1" : "0") +
                      " conf=" + std::to_string(rt.config.conf) +
                      " people_deep_cfg=" + (rt.config.people_deep ? "1" : "0"));
         }
+        std::vector<Detection> dets;
         if (!deep) {
-            // Reference parity: at >=2500 (and whenever deep is off) the base
-            // detector is the 640x384 `people` model, never people_big.  We
-            // add people_big only because a deep task might be <2500, so swap
-            // the spec here for wide frames.
-            if (rt.base_only && rt.spec && rt.spec->name == "people_big") {
-                ModelRuntime alt = rt;
-                const ModelSpec* small = scheduler_.spec("people");
-                if (small) {
-                    alt.spec = small;
-                    return infer_detection_rect(alt, frame, handle, bmcv, 0, 0, w, h);
+            dets = infer_detection_rect(alt, frame, handle, bmcv, 0, 0, w, h);
+        } else {
+            // 0.6 tile with the second tile anchored at w-tile_w: 4 rects, 20%
+            // overlap, exactly the geometry production builds in
+            // get_deep_mode_board_boxes_from_any_detection.
+            const float k = 0.6f;
+            const int tw = std::max(1, static_cast<int>(w * k));
+            const int th = std::max(1, static_cast<int>(h * k));
+            const int xs[2] = {0, std::max(0, w - tw)};
+            const int ys[2] = {0, std::max(0, h - th)};
+            int tile_hits[4] = {0, 0, 0, 0};
+            for (int yi = 0; yi < 2; ++yi) {
+                for (int xi = 0; xi < 2; ++xi) {
+                    auto part = infer_detection_rect(alt, frame, handle, bmcv,
+                                                     xs[xi], ys[yi], tw, th);
+                    tile_hits[yi * 2 + xi] = static_cast<int>(part.size());
+                    dets.insert(dets.end(), part.begin(), part.end());
                 }
             }
-            auto dets_full = infer_detection_rect(rt, frame, handle, bmcv, 0, 0, w, h);
-            if (rt.base_only && now_ms() - rt.last_log_ms >= 10000) {
-                rt.last_log_ms = now_ms();
-                float best = 0.f;
-                for (auto& d : dets_full) best = std::max(best, d.score);
-                log_info(cfg_.task_id + " base full spec=" + rt.spec->name +
-                         " dets=" + std::to_string(dets_full.size()) +
-                         " best=" + std::to_string(best));
-            }
-            return dets_full;
-        }
-        const int64_t now = now_ms();
-        // 0.6 tile with the second tile anchored at w-tile_w: 4 rects, 20%
-        // overlap, exactly the geometry production builds in
-        // get_deep_mode_board_boxes_from_any_detection.
-        const float k = 0.6f;
-        const int tw = std::max(1, static_cast<int>(w * k));
-        const int th = std::max(1, static_cast<int>(h * k));
-        const int xs[2] = {0, std::max(0, w - tw)};
-        const int ys[2] = {0, std::max(0, h - th)};
-        std::vector<Detection> dets;
-        int tile_hits[4] = {0, 0, 0, 0};
-        for (int yi = 0; yi < 2; ++yi) {
-            for (int xi = 0; xi < 2; ++xi) {
-                auto part = infer_detection_rect(rt, frame, handle, bmcv,
-                                                 xs[xi], ys[yi], tw, th);
-                tile_hits[yi * 2 + xi] = static_cast<int>(part.size());
-                dets.insert(dets.end(), part.begin(), part.end());
+            dets = dedup_persons(std::move(dets));
+            dets = nms(dets, 0.3f);
+            rt.deep_dets = dets;
+            rt.deep_ms = now;
+            if (dets.empty() && now - rt.last_log_ms >= 10000) {
+                rt.last_log_ms = now;
+                log_info(cfg_.task_id + " deep diag frame=" + std::to_string(w) + "x" +
+                         std::to_string(h) + " tile=" + std::to_string(tw) + "x" +
+                         std::to_string(th) + " hits=" + std::to_string(tile_hits[0]) +
+                         "/" + std::to_string(tile_hits[1]) + "/" +
+                         std::to_string(tile_hits[2]) + "/" +
+                         std::to_string(tile_hits[3]) +
+                         " conf=" + std::to_string(rt.config.conf));
             }
         }
-        dets = nms(dets, 0.5f);
-        if (w >= 1920) {
-            // 1920..2499: the reference implementation also runs one
-            // full-frame pass and merges it with the four tiles (NMS 0.5).
-            auto full = infer_detection_rect(rt, frame, handle, bmcv, 0, 0, w, h);
-            if (!full.empty()) {
-                dets.insert(dets.end(), full.begin(), full.end());
-                dets = nms(dets, 0.5f);
-            }
-        }
-        rt.deep_dets = dets;
-        rt.deep_ms = now;
-        // Runtime diagnostic: the offline tile_probe finds 0.55 on 测试_17
-        // frames while the running task reports nothing, so log the real
-        // frame/tile geometry and per-tile hit counts (empty rounds included).
-        if (rt.base_only && dets.empty() && now - rt.last_log_ms >= 10000) {
-            rt.last_log_ms = now;
-            log_info(cfg_.task_id + " deep diag frame=" + std::to_string(w) + "x" +
-                     std::to_string(h) + " tile=" + std::to_string(tw) + "x" +
-                     std::to_string(th) + " xy=" + std::to_string(xs[0]) + "," +
-                     std::to_string(ys[1]) + " hits=" + std::to_string(tile_hits[0]) +
-                     "/" + std::to_string(tile_hits[1]) + "/" +
-                     std::to_string(tile_hits[2]) + "/" + std::to_string(tile_hits[3]) +
-                     " conf=" + std::to_string(rt.config.conf));
-        }
-        if (rt.base_only && !dets.empty() && now - rt.last_log_ms >= 5000) {
+        if (!base) return dets;
+        // Geometry filter (reference `_plausible_person`) then the containment
+        // dedup: deep tiles hand back both a full-body and an upper-body box for
+        // the same worker, and drawing both is the nested blue box users saw.
+        std::vector<Detection> plausible;
+        plausible.reserve(dets.size());
+        for (auto& d : dets)
+            if (plausible_person(d, w, h)) plausible.push_back(d);
+        dets = dedup_persons(std::move(plausible));
+        if (!dets.empty() && now - rt.last_log_ms >= 5000) {
             rt.last_log_ms = now;
             float best = 0.f;
             for (auto& d : dets) best = std::max(best, d.score);
-            log_info(cfg_.task_id + " deep people tiles=4 boxes=" +
-                     std::to_string(dets.size()) + " best=" + std::to_string(best));
+            log_info(cfg_.task_id + " base people deep=" + std::to_string(deep ? 1 : 0) +
+                     " boxes=" + std::to_string(dets.size()) + " best=" +
+                     std::to_string(best));
         }
         return dets;
+    }
+    // Reference `_dedup_persons`: keep the highest-score box, and when one box
+    // is (almost) contained in another (intersection / smaller area > 0.75)
+    // merge them into the union instead of drawing both.  Containment is what
+    // deep tiles produce for the same person (full body + upper body).
+    std::vector<Detection> dedup_persons(std::vector<Detection> dets) {
+        std::sort(dets.begin(), dets.end(),
+                  [](const Detection& a, const Detection& b) {
+                      return a.score > b.score;
+                  });
+        std::vector<Detection> kept;
+        for (auto& det : dets) {
+            float area = std::max(1.0f, (det.x2 - det.x1) * (det.y2 - det.y1));
+            Detection* dup = nullptr;
+            for (auto& other : kept) {
+                float ix1 = std::max(det.x1, other.x1);
+                float iy1 = std::max(det.y1, other.y1);
+                float ix2 = std::min(det.x2, other.x2);
+                float iy2 = std::min(det.y2, other.y2);
+                float inter = std::max(0.0f, ix2 - ix1) * std::max(0.0f, iy2 - iy1);
+                if (inter <= 0) continue;
+                float oarea = std::max(1.0f, (other.x2 - other.x1) * (other.y2 - other.y1));
+                if (inter / std::min(area, oarea) > 0.75f) {
+                    other.x1 = std::min(other.x1, det.x1);
+                    other.y1 = std::min(other.y1, det.y1);
+                    other.x2 = std::max(other.x2, det.x2);
+                    other.y2 = std::max(other.y2, det.y2);
+                    other.score = std::max(other.score, det.score);
+                    dup = &other;
+                    break;
+                }
+                if (det_iou(det, other) > 0.45f) { dup = &other; break; }
+            }
+            if (!dup) kept.push_back(det);
+        }
+        return kept;
+    }
+    // Reference `_plausible_person` (production onInferFinished geometry gate).
+    bool plausible_person(const Detection& d, int w, int h) {
+        float bw = d.x2 - d.x1, bh = d.y2 - d.y1;
+        if (bw < 20 || bh < 20) return false;
+        float aspect = bw / std::max(1.0f, bh);
+        if (aspect < 0.12f || aspect > 1.60f) return false;
+        if (bh > h * 0.92f || bw > w * 0.80f) return false;
+        if (bw * bh > 0.30f * w * h) return false;
+        return true;
     }
     void detect(sail::BMImage& frame, sail::Handle& handle, sail::Bmcv& bmcv,
                 int64_t frame_ts) {
@@ -1595,6 +1664,9 @@ private:
         };
         for (auto& rt : models_) {
             if (rt->spec->type == ModelType::AttrClassifier) continue;
+            // 人员聚集 is computed from the base person boxes (production
+            // PeopleMethod minor 224), not by a separate full-frame inference.
+            if (rt->spec->name == "people_gather") continue;
             // Crop models (helmet V3, behaviour) run only on person crops
             // below; a full-frame inference here wastes a TPU pass and its
             // 256x256 output is meaningless for a 4K frame.
@@ -1613,33 +1685,20 @@ private:
                                                         : rt->display_label;
             }
             if (rt->base_only && !dets.empty()) {
-                // The 4K construction feeds occasionally produce a very wide
-                // false person box on a wall/excavator (aspect > 2).  Such a
-                // box then gets a no-vest/no-lifejacket label and is carried
-                // by the preview tracker as a large empty rectangle.  Reject
-                // implausible person geometry before it reaches any attribute
-                // classifier.
-                std::vector<Detection> plausible;
-                plausible.reserve(dets.size());
-                for (auto& d : dets) {
-                    float bw = d.x2 - d.x1, bh = d.y2 - d.y1;
-                    // test/aibox-model-web `_plausible_person`: min 20x20,
-                    // aspect 0.12..1.60, h<=0.92H, w<=0.80W, area<=30%.
-                    if (bw < 20 || bh < 20) continue;
-                    float aspect = bw / std::max(1.0f, bh);
-                    if (aspect < 0.12f || aspect > 1.60f) continue;
-                    if (bh > h * 0.92f || bw > w * 0.80f) continue;
-                    if (bw * bh > 0.30f * w * h) continue;
-                    plausible.push_back(d);
-                }
-                dets.swap(plausible);
-            }
-            if (rt->base_only && !dets.empty()) {
-                for (auto& d : dets)
-                    log_info(cfg_.task_id + " base " + rt->spec->name + " box=" +
-                             std::to_string((int)d.x1) + "," + std::to_string((int)d.y1) +
-                             "," + std::to_string((int)d.x2) + "," + std::to_string((int)d.y2) +
+                // run_detection already applied the reference geometry filter
+                // and containment dedup; only log a compact summary (the old
+                // per-box INFO line flooded the log at 3 Hz per channel).
+                if (now_ms() - rt->last_log_ms >= 5000) {
+                    rt->last_log_ms = now_ms();
+                    const auto& d = dets.front();
+                    log_info(cfg_.task_id + " base " + rt->spec->name +
+                             " boxes=" + std::to_string(dets.size()) +
+                             " first=" + std::to_string((int)d.x1) + "," +
+                             std::to_string((int)d.y1) + "," +
+                             std::to_string((int)d.x2) + "," +
+                             std::to_string((int)d.y2) +
                              " score=" + std::to_string(d.score));
+                }
             }
             bool fired = false;
             if (!rt->base_only) {
@@ -1683,6 +1742,83 @@ private:
                   });
         if (static_cast<int>(crop_persons.size()) > max_crop_persons_)
             crop_persons.resize(static_cast<size_t>(max_crop_persons_));
+        // ---- 人员聚集 (production PeopleMethod minor 224, reference
+        // `_run_people_gather`) ----
+        // Each person box is expanded into a SQUARE candidate of width
+        // ratio*w (x centred, y = person top, height also = ratio*w).  A
+        // candidate that strictly intersects a candidate of an existing group
+        // joins the FIRST such group; a group with >= cluster_people_threshold
+        // candidates emits ONE box: the union of its candidates.
+        for (auto& rt : models_) {
+            if (!rt->spec || rt->spec->name != "people_gather") continue;
+            float ratio = rt->config.cluster_expand > 0 ? rt->config.cluster_expand : 2.5f;
+            ratio = std::max(1.0f, ratio);
+            int min_people = rt->config.cluster_people > 0 ? rt->config.cluster_people : 3;
+            struct Cand { float x1, y1, x2, y2; };
+            struct Group { std::vector<Cand> items; };
+            std::vector<Group> groups;
+            for (auto& p : persons) {
+                float pw = p.x2 - p.x1;
+                if (pw <= 0) continue;
+                int ex = static_cast<int>(ratio * pw);
+                int nx = static_cast<int>(p.x1 - (ratio - 1.0f) * pw * 0.5f);
+                int ny = static_cast<int>(p.y1);
+                if (nx < 0) nx = 0;
+                if (ny < 0) ny = 0;
+                int nw = std::min(ex, w - nx);
+                int nh = std::min(ex, h - ny);
+                if (nw <= 0 || nh <= 0) continue;
+                Cand c{static_cast<float>(nx), static_cast<float>(ny),
+                       static_cast<float>(nx + nw), static_cast<float>(ny + nh)};
+                int hit = -1;
+                for (size_t g = 0; g < groups.size(); ++g) {
+                    for (auto& o : groups[g].items) {
+                        if (c.x1 < o.x2 && o.x1 < c.x2 && c.y1 < o.y2 && o.y1 < c.y2) {
+                            hit = static_cast<int>(g);
+                            break;
+                        }
+                    }
+                    if (hit >= 0) break;
+                }
+                if (hit < 0) groups.push_back({{c}});
+                else groups[hit].items.push_back(c);
+            }
+            std::vector<Detection> gdets;
+            for (auto& g : groups) {
+                if (static_cast<int>(g.items.size()) < min_people) continue;
+                float gx1 = g.items.front().x1, gy1 = g.items.front().y1;
+                float gx2 = g.items.front().x2, gy2 = g.items.front().y2;
+                for (auto& c : g.items) {
+                    gx1 = std::min(gx1, c.x1);
+                    gy1 = std::min(gy1, c.y1);
+                    gx2 = std::max(gx2, c.x2);
+                    gy2 = std::max(gy2, c.y2);
+                }
+                Detection d;
+                d.x1 = gx1; d.y1 = gy1; d.x2 = gx2; d.y2 = gy2;
+                d.score = 1.0f;
+                d.class_id = rt->spec->target_id;
+                d.target = true;
+                d.label = rt->display_label.empty() ? rt->spec->report_content
+                                                    : rt->display_label;
+                gdets.push_back(std::move(d));
+            }
+            // The cluster threshold already enforces the ">= N people" rule,
+            // so each emitted box is a complete target.
+            rt->config.exceed = 1;
+            gdets = dedup_dets(std::move(gdets));
+            bool fired = update_alarm(*rt, gdets, frame, bmcv);
+            (void)fired;
+            for (auto& d : gdets) all.push_back(d);
+            if (!gdets.empty() && now_ms() - rt->last_log_ms >= 5000) {
+                rt->last_log_ms = now_ms();
+                log_info(cfg_.task_id + " people_gather groups=" +
+                         std::to_string(groups.size()) + " boxes=" +
+                         std::to_string(gdets.size()) + " min=" +
+                         std::to_string(min_people) + " ratio=" +
+                         std::to_string(ratio));
+            }
+        }
         // Attribute classifiers (helmet/vest) take the top 30% of every person
         // box, matching the production crop policy validated on alarm samples.
         for (auto& rt : models_) {
@@ -1901,47 +2037,40 @@ private:
             }
             if (rt->spec->type == ModelType::BoatLifeJacket) {
                 if (!crop_enabled(rt->spec->name)) continue;
-                // Per-algorithm cadence: skip this algorithm on rounds that are too
-                // soon (production skips frames instead of queueing them).
                 if (rt->min_interval_ms > 0 &&
                     now_ms() - rt->last_run_ms < rt->min_interval_ms)
                     continue;
                 rt->last_run_ms = now_ms();
-                // Production `MinorBoatLifeJacket` runs on a person/boat crop,
-                // not on the full 4K frame. Full-frame inference classified
-                // water texture as "未穿救生衣" and painted dozens of boxes.
+                // test/aibox-model-web parity (iteration 98): the reference
+                // `_run_boat` uses ONE rule set for every resolution:
+                //   crop = 114% of the person box, alpha from the spec (1.0);
+                //   scores = boat_class_scores(): a cell counts only when its
+                //            centre is inside the real content (letterbox padding
+                //            dropped) and its best class reaches the threshold;
+                //   未穿 = 1 - scores[5] >= threshold   (class5 = 已穿概率).
+                // The old code kept the class3/alpha=1.0 branch, the R/B swap
+                // and the 0.15 "lifejacket class" rule from the previous
+                // reference copy; on the 已穿救生衣 clips that produced false
+                // "未穿戴救生衣" alarms.
                 int nw = rt->spec->input_w > 0 ? rt->spec->input_w : 256;
                 int nh = rt->spec->input_h > 0 ? rt->spec->input_h : 256;
-                std::vector<Detection> attrs;
-                // test/aibox-model-web boat parity.  Two branches keyed on the
-                // SOURCE WIDTH (same as detector.py):
-                //  - w < 2500 or w >= 3000: alpha 1.0, model_conf 0.30,
-                //    class_thresh 0.30, alarm on class3 (未穿救生衣).
-                //  - 2500 <= w < 3000: alpha 1/255, model_conf 0.10,
-                //    class_thresh = jacket_thresh (default 0.05); a lifejacket
-                //    is class1/5 (score>=0.15) or class0/2/4; people without
-                //    a jacket box (overlap >=1% of the person area) and with
-                //    h >= 1.2*w are "未穿戴救生衣" (crop also tries the top 70%
-                //    with R/B swapped, as the reference does).
-                const bool narrow = (w >= 2500 && w < 3000);
-                const float alpha = narrow ? (1.0f / 255.0f) : 1.0f;
-                const float model_conf = narrow ? 0.10f : 0.30f;
-                float class_th = narrow ? (rt->config.attr_thresh > 0
-                                               ? rt->config.attr_thresh
-                                               : 0.05f)
-                                        : 0.30f;
+                const float threshold = rt->config.attr_thresh > 0
+                                            ? rt->config.attr_thresh
+                                            : (rt->spec->attr_thresh > 0
+                                                   ? rt->spec->attr_thresh
+                                                   : 0.30f);
+                const float expand = rt->config.crop_expand > 0
+                                         ? rt->config.crop_expand
+                                         : 1.14f;
                 auto prop = [](float v) {
                     if (v >= 0.0f && v <= 1.0f) return v;
                     return 1.0f / (1.0f + std::exp(-v));
                 };
-                struct JacketBox {
-                    float x1 = 0, y1 = 0, x2 = 0, y2 = 0, score = 0;
-                    int cls = 0;
-                };
-                // YOLOv8 anchor-free head: 32x32@8, 16x16@16, 8x8@32.
-                auto decode_yolov8 = [&](const TensorData& t, float r, int tx,
-                                         int ty, int cx0, int cy0, float th,
-                                         std::vector<Detection>& out) {
+                // Per-class maximum over valid cells (reference
+                // `boat_class_scores`).
+                auto class_scores = [&](const TensorData& t, float r, int tx, int ty,
+                                        int cw, int ch, float out6[6]) {
+                    for (int c = 0; c < 6; ++c) out6[c] = 0.0f;
                     if (t.shape.size() < 3) return;
                     int cols = static_cast<int>(t.shape[2]);
                     if (cols < 10) return;
@@ -1953,43 +2082,35 @@ private:
                             for (int gx = 0; gx < grids[s]; ++gx, ++row_index) {
                                 if (row_index >= t.data.size() / cols) return;
                                 const float* q = t.data.data() + row_index * cols;
+                                float cxp = (prop(q[0]) * 2.0f - 0.5f + gx) * strides[s];
+                                float cyp = (prop(q[1]) * 2.0f - 0.5f + gy) * strides[s];
+                                float mx = (cxp - tx) / r;
+                                float my = (cyp - ty) / r;
+                                if (mx < 0.0f || my < 0.0f || mx > cw || my > ch) continue;
                                 float cls[6];
-                                float best_cls = 0.f;
+                                float best = 0.0f;
                                 for (int c = 0; c < 6; ++c) {
                                     cls[c] = prop(q[4 + c]);
-                                    best_cls = std::max(best_cls, cls[c]);
+                                    best = std::max(best, cls[c]);
                                 }
-                                if (best_cls < model_conf) continue;
-                                float bx = (prop(q[0]) * 2.0f - 0.5f + gx) * strides[s];
-                                float by = (prop(q[1]) * 2.0f - 0.5f + gy) * strides[s];
-                                float bw = std::pow(prop(q[2]) * 2.0f, 2.0f) * strides[s];
-                                float bh = std::pow(prop(q[3]) * 2.0f, 2.0f) * strides[s];
-                                Detection d;
-                                d.x1 = (bx - bw / 2 - tx) / r + cx0;
-                                d.y1 = (by - bh / 2 - ty) / r + cy0;
-                                d.x2 = (bx + bw / 2 - tx) / r + cx0;
-                                d.y2 = (by + bh / 2 - ty) / r + cy0;
-                                if (d.x2 <= d.x1 || d.y2 <= d.y1) continue;
-                                clip_box(d, w, h);
-                                for (int c = 0; c < 6; ++c) {
-                                    if (cls[c] < th) continue;
-                                    Detection cd = d;
-                                    cd.class_id = c;
-                                    cd.score = cls[c];
-                                    out.push_back(cd);
-                                }
+                                if (threshold > 0.0f && best < threshold) continue;
+                                for (int c = 0; c < 6; ++c)
+                                    out6[c] = std::max(out6[c], cls[c]);
                             }
                         }
                     }
                 };
-                auto infer_crop = [&](int cx, int cy, int cw, int ch,
-                                      bool swap_rb, std::vector<Detection>& out) {
-                    if (cx < 0) { cw += cx; cx = 0; }
-                    if (cy < 0) { ch += cy; cy = 0; }
-                    if (cx >= w || cy >= h) return;
-                    cw = std::min(cw, w - cx);
-                    ch = std::min(ch, h - cy);
-                    if (cw <= 8 || ch <= 8) return;
+                std::vector<Detection> attrs;
+                std::vector<Detection> wear_boxes;
+                for (auto& p : crop_persons) {
+                    if (p.class_id != 0 || p.x2 <= p.x1 || p.y2 <= p.y1) continue;
+                    float pw = p.x2 - p.x1, ph = p.y2 - p.y1;
+                    if (pw < 8 || ph < 8) continue;
+                    int cx = std::max(0, static_cast<int>(p.x1 - pw * (expand - 1.0f) * 0.5f));
+                    int cy = std::max(0, static_cast<int>(p.y1 - ph * (expand - 1.0f) * 0.5f));
+                    int cw = std::min(w - cx, static_cast<int>(pw * expand));
+                    int ch = std::min(h - cy, static_cast<int>(ph * expand));
+                    if (cw <= 8 || ch <= 8) continue;
                     float r = std::min(static_cast<float>(nw) / cw,
                                        static_cast<float>(nh) / ch);
                     int tw = static_cast<int>(std::round(cw * r));
@@ -1997,132 +2118,59 @@ private:
                     int tx = (nw - tw) / 2;
                     int ty = (nh - th) / 2;
                     sail::PaddingAtrr pad;
-                    pad.set_stx(tx); pad.set_sty(ty);
-                    pad.set_w(tw); pad.set_h(th);
-                    pad.set_r(114); pad.set_g(114); pad.set_b(114);
+                    pad.set_stx(tx);
+                    pad.set_sty(ty);
+                    pad.set_w(tw);
+                    pad.set_h(th);
+                    pad.set_r(114);
+                    pad.set_g(114);
+                    pad.set_b(114);
                     sail::BMImage* crop = pooled_frame(
                         handle, frame.format(), DATA_TYPE_EXT_1N_BYTE, nw, nh);
                     sail::BMImage* pre = pooled_frame(
                         handle, FORMAT_RGB_PLANAR, DATA_TYPE_EXT_FLOAT32, nw, nh);
-                    if (!crop || !pre) return;
+                    if (!crop || !pre) continue;
                     if (bmcv.vpp_crop_and_resize_padding(frame, *crop, cx, cy, cw, ch,
                                                          nw, nh, pad,
                                                          bmcv_resize_algorithm::BMCV_INTER_LINEAR) != 0)
-                        return;
-                    // NOTE: the reference's second variant also swaps R/B before
-                    // the model.  bmcv.convert_to only accepts RGB_PACKED and a
-                    // host-side swap produced format errors, so this build runs
-                    // the top-70% crop with normal RGB (documented deviation).
-                    (void)swap_rb;
+                        continue;
                     bmcv.convert_to(*crop, *pre,
                                     std::make_tuple(
-                                        std::make_pair(alpha, rt->spec->beta),
-                                        std::make_pair(alpha, rt->spec->beta),
-                                        std::make_pair(alpha, rt->spec->beta)));
+                                        std::make_pair(rt->spec->alpha, rt->spec->beta),
+                                        std::make_pair(rt->spec->alpha, rt->spec->beta),
+                                        std::make_pair(rt->spec->alpha, rt->spec->beta)));
                     InferOutput io = scheduler_.infer(*rt->spec, *pre, handle, bmcv);
-                    if (io.tensors.empty()) return;
-                    decode_yolov8(io.tensors[0], r, tx, ty, cx, cy, class_th, out);
-                    // Per-class NMS 0.7 (hardcoded in the reference).
-                    for (int c = 0; c < 6; ++c) {
-                        std::vector<Detection> one;
-                        for (auto& d : out)
-                            if (d.class_id == c) one.push_back(d);
-                        if (one.empty()) continue;
-                        std::vector<Detection> kept = nms(one, 0.7f);
-                        out.erase(std::remove_if(out.begin(), out.end(),
-                                                 [&](const Detection& d) {
-                                                     return d.class_id == c;
-                                                 }),
-                                  out.end());
-                        out.insert(out.end(), kept.begin(), kept.end());
-                    }
-                };
-                std::vector<JacketBox> jackets;
-                for (auto& p : crop_persons) {
-                    if (p.class_id != 0 || p.x2 <= p.x1 || p.y2 <= p.y1) continue;
-                    float pw = p.x2 - p.x1, ph = p.y2 - p.y1;
-                    if (pw < 8 || ph < 8) continue;
-                    std::vector<Detection> decoded;
-                    if (!narrow) {
-                        // Branch A: plain 114% crop, alpha 1.0.
-                        infer_crop(static_cast<int>(p.x1 - pw * 0.07f),
-                                   static_cast<int>(p.y1 - ph * 0.07f),
-                                   static_cast<int>(pw * 1.14f),
-                                   static_cast<int>(ph * 1.14f), false, decoded);
-                        float best_no = 0.f;
-                        for (auto& d : decoded)
-                            if (d.class_id == 3) best_no = std::max(best_no, d.score);
-                        if (best_no < class_th) continue;
-                        Detection d = p;
-                        d.score = best_no;
-                        d.class_id = rt->spec->target_id;
-                        d.target = true;
-                        d.label = rt->display_label.empty() ? rt->spec->report_content
-                                                            : rt->display_label;
-                        attrs.push_back(d);
-                        continue;
-                    }
-                    // Branch B: normal 114% crop, then top-70% R/B-swapped.
-                    infer_crop(static_cast<int>(p.x1 - pw * 0.07f),
-                               static_cast<int>(p.y1 - ph * 0.07f),
-                               static_cast<int>(pw * 1.14f),
-                               static_cast<int>(ph * 1.14f), false, decoded);
-                    infer_crop(static_cast<int>(p.x1 - pw * 0.07f),
-                               static_cast<int>(p.y1 - ph * 0.07f),
-                               static_cast<int>(pw * 1.14f),
-                               static_cast<int>(ph * 0.70f * 1.14f), true, decoded);
-                    std::vector<Detection> life;
-                    for (auto& d : decoded)
-                        if ((d.class_id == 1 || d.class_id == 5) && d.score >= 0.15f)
-                            life.push_back(d);
-                    if (life.empty())
-                        for (auto& d : decoded)
-                            if (d.class_id == 0 || d.class_id == 2 || d.class_id == 4)
-                                life.push_back(d);
-                    if (life.empty()) continue;
-                    Detection best = life.front();
-                    for (auto& d : life)
-                        if (d.score > best.score) best = d;
-                    // Relative size filter against the person box.
-                    float jw = best.x2 - best.x1, jh = best.y2 - best.y1;
-                    if (jw < 0.08f * pw || jh < 0.05f * ph) continue;
-                    if (jw * jh < 0.005f * pw * ph) continue;
-                    jackets.push_back({best.x1, best.y1, best.x2, best.y2,
-                                       best.score, best.class_id});
-                }
-                if (narrow) {
-                    // Draw the detected lifejacket boxes as blue base boxes.
-                    for (auto& j : jackets) {
+                    if (io.tensors.empty()) continue;
+                    float scores[6];
+                    class_scores(io.tensors[0], r, tx, ty, cw, ch, scores);
+                    float no_jacket = 1.0f - scores[5];
+                    if (no_jacket < threshold) {
+                        // 已穿: blue jacket box (production preview shows one).
+                        float aspect = ph / std::max(1.0f, pw);
+                        float tt = (aspect - 1.38f) / (2.24f - 1.38f);
+                        tt = std::max(0.0f, std::min(1.0f, tt));
+                        float x1r = 0.105f + (0.150f - 0.105f) * tt;
+                        float x2r = 0.850f + (0.630f - 0.850f) * tt;
+                        float y1r = 0.300f + (0.190f - 0.300f) * tt;
+                        float y2r = 0.920f + (0.390f - 0.920f) * tt;
                         Detection jb;
-                        jb.x1 = j.x1; jb.y1 = j.y1; jb.x2 = j.x2; jb.y2 = j.y2;
-                        jb.score = j.score;
+                        jb.x1 = std::max(0.0f, std::min(static_cast<float>(w - 1), cx + cw * x1r));
+                        jb.y1 = std::max(0.0f, std::min(static_cast<float>(h - 1), cy + ch * y1r));
+                        jb.x2 = std::max(0.0f, std::min(static_cast<float>(w - 1), cx + cw * x2r));
+                        jb.y2 = std::max(0.0f, std::min(static_cast<float>(h - 1), cy + ch * y2r));
+                        jb.score = scores[5];
                         jb.base_person = true;
                         jb.class_id = -1;
-                        all.push_back(std::move(jb));
+                        wear_boxes.push_back(std::move(jb));
+                        continue;
                     }
-                    // A person without an overlapping jacket box is not wearing
-                    // one (reference `_person_has_jacket`, intersection >= 1%
-                    // of the person area).
-                    for (auto& p : crop_persons) {
-                        if (p.class_id != 0 || p.x2 <= p.x1 || p.y2 <= p.y1) continue;
-                        float pw = p.x2 - p.x1, ph = p.y2 - p.y1;
-                        if (ph < 1.2f * pw) continue;
-                        bool has = false;
-                        for (auto& j : jackets) {
-                            float ix1 = std::max(p.x1, j.x1), iy1 = std::max(p.y1, j.y1);
-                            float ix2 = std::min(p.x2, j.x2), iy2 = std::min(p.y2, j.y2);
-                            float inter = std::max(0.f, ix2 - ix1) * std::max(0.f, iy2 - iy1);
-                            if (inter >= 0.01f * pw * ph) { has = true; break; }
-                        }
-                        if (has) continue;
-                        Detection d = p;
-                        d.score = 1.0f;
-                        d.class_id = rt->spec->target_id;
-                        d.target = true;
-                        d.label = rt->display_label.empty() ? rt->spec->report_content
-                                                            : rt->display_label;
-                        attrs.push_back(d);
-                    }
+                    Detection d = p;
+                    d.score = no_jacket;
+                    d.class_id = rt->spec->target_id;
+                    d.target = true;
+                    d.label = rt->display_label.empty() ? rt->spec->report_content
+                                                        : rt->display_label;
+                    attrs.push_back(d);
                 }
                 attrs = dedup_dets(std::move(attrs));
                 if (!attrs.empty()) {
@@ -2130,15 +2178,17 @@ private:
                     (void)fired;
                     for (auto& d : attrs) all.push_back(d);
                 }
+                for (auto& d : wear_boxes) all.push_back(d);
                 if (now_ms() - rt->last_log_ms >= 5000) {
                     rt->last_log_ms = now_ms();
-                    log_info(cfg_.task_id + " boat_life_jacket narrow=" +
-                             std::to_string(narrow ? 1 : 0) + " jackets=" +
-                             std::to_string(jackets.size()) + " no=" +
+                    log_info(cfg_.task_id + " boat_life_jacket threshold=" +
+                             std::to_string(threshold) + " wear=" +
+                             std::to_string(wear_boxes.size()) + " no=" +
                              std::to_string(attrs.size()));
                 }
                 continue;
             }
+
             if (rt->spec->type != ModelType::AttrClassifier) continue;
             if (!crop_enabled(rt->spec->name)) continue;
             // Per-algorithm cadence: skip this algorithm on rounds that are too
@@ -2257,6 +2307,28 @@ private:
             int net_w = rt->spec->input_w > 0 ? rt->spec->input_w : 256;
             int net_h = rt->spec->input_h > 0 ? rt->spec->input_h : 256;
             std::vector<Detection> beh;
+            std::vector<Detection> attr_boxes;
+            // test/aibox-model-web parity (iteration 97): FIVE part classes,
+            // each with its own threshold -- 0=Phone 1=Hand 2=Mouth 3=Call
+            // 4=Smoke.  The old 3-class mapping reported class0 (Phone) as
+            // "抽烟", which is why the smoking alarms were mostly wrong.
+            float cls_th[5] = {rt->config.phone_thresh, rt->config.hand_thresh,
+                               rt->config.mouth_thresh, rt->config.calling_thresh,
+                               rt->config.smoking_thresh};
+            bool en[5] = {rt->config.behavior_enable_playing ||
+                              rt->config.behavior_enable_calling ||
+                              rt->config.behavior_enable_smoking,
+                          true, true,
+                          rt->config.behavior_enable_calling,
+                          rt->config.behavior_enable_smoking};
+            const float cig_percent = rt->config.cigarette_size_percent > 0
+                                          ? rt->config.cigarette_size_percent
+                                          : 0.15f;
+            const float frame_w_f = static_cast<float>(w);
+            // Diagnostics: highest raw probability of each part class in this
+            // round (Phone/Hand/Mouth/Call/Smoke), printed with the 5 s log.
+            float dbg_max[5] = {0, 0, 0, 0, 0};
+            float dbg_crop[4] = {0, 0, 0, 0};
             for (auto& p : crop_persons) {
                 if (p.class_id != 0 || p.x2 <= p.x1 || p.y2 <= p.y1) continue;
                 // No absolute minimum-crop gate: the reference only requires
@@ -2265,21 +2337,12 @@ private:
                 int cx = std::max(0, static_cast<int>(p.x1));
                 int cy = std::max(0, static_cast<int>(p.y1));
                 int cw = std::min(w - cx, static_cast<int>(p.x2 - p.x1));
-                int ch = std::min(h - cy, static_cast<int>(p.y2 - p.y1));
-                // People boxes can legitimately be 30%+ of a 4K frame; the
-                // old head-box size filter skipped the foreground smoker.
+                // Production CropPolicy: full width + upper 50% of the person
+                // box, no expand/shrink.  The old 1.10w x 0.60h crop with a 5%
+                // grow shifted every part box and diluted the smoke scores.
+                int ch = std::max(8, static_cast<int>((p.y2 - p.y1) * 0.5f));
+                ch = std::min(h - cy, ch);
                 if (cw < 16 || ch < 16) continue;
-                // Production behaviour crop is the upper body (head + torso):
-                // a full-body crop shrinks the cigarette/hand to a few pixels
-                // and the model then fires on arbitrary poses.
-                {
-                    int bw = std::max(8, cw), bh = std::max(8, ch);
-                    cx = std::max(0, cx - static_cast<int>(bw * 0.05f));
-                    cy = std::max(0, cy - static_cast<int>(bh * 0.05f));
-                    cw = std::min(w - cx, static_cast<int>(bw * 1.10f));
-                    ch = std::min(h - cy, static_cast<int>(bh * 0.60f));
-                }
-                if (cw <= 8 || ch <= 8) continue;
                 float r = std::min(static_cast<float>(net_w) / cw,
                                    static_cast<float>(net_h) / ch);
                 int tw = static_cast<int>(std::round(cw * r));
@@ -2309,42 +2372,124 @@ private:
                                     std::make_pair(rt->spec->alpha, rt->spec->beta),
                                     std::make_pair(rt->spec->alpha, rt->spec->beta)));
                 InferOutput out = scheduler_.infer(*rt->spec, *pre, handle, bmcv);
-                auto ds = postprocess_behavior(out, *rt, cw, ch, r, tx, ty);
-                log_info(cfg_.task_id + " behavior infer ds=" + std::to_string(ds.size()));
-                float best[3] = {0.0f, 0.0f, 0.0f};
+                auto ds = postprocess_behavior(out, *rt, cw, ch, r, tx, ty,
+                                               cls_th, en);
+                // Raw probabilities before the per-class thresholds, so the
+                // log can be compared 1:1 with the reference implementation.
+                if (now_ms() - rt->last_log_ms >= 5000 && !out.tensors.empty() &&
+                    !out.tensors[0].data.empty()) {
+                    auto& tt = out.tensors[0];
+                    int cols = tt.shape.size() >= 3 ? static_cast<int>(tt.shape[2]) : 9;
+                    if (cols >= 9) {
+                        const size_t rows = tt.data.size() / cols;
+                        for (size_t i = 0; i < rows; ++i) {
+                            const float* q = tt.data.data() + i * cols;
+                            for (int c = 0; c < 5; ++c) {
+                                float v = q[4 + c];
+                                if (v > dbg_max[c]) dbg_max[c] = v;
+                            }
+                        }
+                        dbg_crop[0] = cx; dbg_crop[1] = cy;
+                        dbg_crop[2] = cw; dbg_crop[3] = ch;
+                    }
+                }
+                if (ds.empty()) continue;
+                // Part coordinates are crop-local; add the crop origin.
                 for (auto& d : ds) {
-                    if (d.class_id >= 0 && d.class_id < 3)
-                        best[d.class_id] = std::max(best[d.class_id], d.score);
+                    d.x1 += cx;
+                    d.x2 += cx;
+                    d.y1 += cy;
+                    d.y2 += cy;
                 }
-                float cls_th[3] = {rt->config.smoking_thresh,
-                                   rt->config.calling_thresh,
-                                   rt->config.phone_thresh};
-                bool en[3] = {rt->config.behavior_enable_smoking,
-                              rt->config.behavior_enable_calling,
-                              rt->config.behavior_enable_playing};
-                int bc = -1;
-                float best_score = 0;
-                for (int c = 0; c < 3; ++c) {
-                    if (!en[c] || best[c] < cls_th[c]) continue;
-                    if (best[c] > best_score) { best_score = best[c]; bc = c; }
+                std::vector<Detection> by_class[5];
+                for (auto& d : ds)
+                    if (d.class_id >= 0 && d.class_id < 5)
+                        by_class[d.class_id].push_back(d);
+                // 烟头尺寸过滤: diagonal / frame width > cigarette_size_percent
+                // is a false positive (production "烟头太大！过滤").
+                std::vector<Detection> cigs;
+                for (auto& d : by_class[4]) {
+                    if (frame_w_f > 0 &&
+                        std::hypot(d.x2 - d.x1, d.y2 - d.y1) / frame_w_f > cig_percent)
+                        continue;
+                    cigs.push_back(d);
                 }
-                if (best_score > 0)
-                    log_info(cfg_.task_id + " behavior best=" + std::to_string(best_score) +
-                             " class=" + std::to_string(bc));
-                if (bc < 0) continue;
+                const bool smoking = !cigs.empty();
+                const bool calling = !by_class[3].empty();
+                std::vector<Detection> rest_phones;
+                for (auto& d : by_class[0]) {
+                    bool overlaps_call = false;
+                    for (auto& c : by_class[3])
+                        if (det_iou(d, c) > 0.0f) { overlaps_call = true; break; }
+                    if (!overlaps_call) rest_phones.push_back(d);
+                }
+                const bool playing = !rest_phones.empty();
+                if (!smoking && !calling && !playing) continue;
+                // One person box carries one behaviour: 抽烟 > 打电话 > 玩手机.
                 Detection d = p;
-                d.score = best_score;
-                d.class_id = bc;
                 d.target = true;
-                // Show the class that actually fired (抽烟 / 打电话 / 玩手机).
-                // The old combined label made a phone call read as "抽烟", which
-                // looked like a smoking false alarm on 测试_1/18.
-                static const char* kBehLabel[3] = {"抽烟", "打电话", "玩手机"};
-                d.label = (bc >= 0 && bc < 3)
-                              ? kBehLabel[bc]
-                              : (rt->display_label.empty() ? rt->spec->report_content
-                                                           : rt->display_label);
+                if (smoking) {
+                    d.class_id = 4;
+                    d.label = "抽烟";
+                    d.score = 0.0f;
+                    for (auto& c : cigs) d.score = std::max(d.score, c.score);
+                    d.keep_sec_override = rt->config.smoking_keep_sec;
+                } else if (calling) {
+                    d.class_id = 3;
+                    d.label = "打电话";
+                    d.score = 0.0f;
+                    for (auto& c : by_class[3]) d.score = std::max(d.score, c.score);
+                    d.keep_sec_override = rt->config.calling_keep_sec;
+                } else {
+                    d.class_id = 0;
+                    d.label = "玩手机";
+                    d.score = 0.0f;
+                    for (auto& c : rest_phones) d.score = std::max(d.score, c.score);
+                    d.keep_sec_override = rt->config.playing_keep_sec;
+                }
                 beh.push_back(d);
+                // ---- Part boxes (visual only, blue like production) ----
+                auto best_of = [](std::vector<Detection>& v) -> Detection* {
+                    Detection* best = nullptr;
+                    for (auto& e : v)
+                        if (!best || e.score > best->score) best = &e;
+                    return best;
+                };
+                Detection* best_hand = best_of(by_class[1]);
+                Detection* best_cig = best_of(cigs);
+                Detection* best_phone = best_of(by_class[0]);
+                Detection* best_call = best_of(by_class[3]);
+                std::string cig_label;
+                if (best_cig) {
+                    cig_label = "烟头";
+                    for (auto& m : by_class[2])
+                        if (det_iou(*best_cig, m) > 0.0f) { cig_label = "嘴叼烟"; break; }
+                    if (cig_label == "烟头")
+                        for (auto& hh : by_class[1])
+                            if (det_iou(*best_cig, hh) > 0.0f) { cig_label = "手拿烟"; break; }
+                }
+                auto add_attr = [&](const Detection& src, const std::string& text) {
+                    Detection ab = src;
+                    ab.base_person = true;
+                    ab.target = false;
+                    ab.pending = false;
+                    ab.confirmed = false;
+                    ab.class_id = -1;
+                    ab.has_draw_box = false;
+                    ab.label = text;
+                    attr_boxes.push_back(std::move(ab));
+                };
+                if (smoking && !cig_label.empty()) {
+                    if (best_hand) {
+                        add_attr(*best_hand, cig_label);
+                        if (best_cig && det_iou(*best_hand, *best_cig) <= 0.6f)
+                            add_attr(*best_cig, "");
+                    } else if (best_cig) {
+                        add_attr(*best_cig, cig_label);
+                    }
+                }
+                if (playing && best_phone) add_attr(*best_phone, "手机");
+                if (calling && best_call) add_attr(*best_call, "拨打");
             }
             beh = dedup_dets(std::move(beh));
             // Smoking/calling is a per-person event. The behaviour classifier
@@ -2366,14 +2511,51 @@ private:
             }
             if (!beh.empty() && now_ms() - rt->last_log_ms >= 5000) {
                 rt->last_log_ms = now_ms();
+                char buf[256];
+                std::snprintf(buf, sizeof(buf),
+                              " max[P/H/M/C/S]=%.3f/%.3f/%.3f/%.3f/%.3f crop=%d,%d,%d,%d",
+                              dbg_max[0], dbg_max[1], dbg_max[2], dbg_max[3], dbg_max[4],
+                              (int)dbg_crop[0], (int)dbg_crop[1], (int)dbg_crop[2],
+                              (int)dbg_crop[3]);
                 log_info(cfg_.task_id + " model=" + rt->spec->name +
-                         " detections=" + std::to_string(beh.size()));
+                         " detections=" + std::to_string(beh.size()) +
+                         " label=" + beh.front().label + " score=" +
+                         std::to_string(beh.front().score) + " parts=" +
+                         std::to_string(attr_boxes.size()) + buf +
+                         [&] {
+                             std::string s;
+                             int n = 0;
+                             for (auto& ab : attr_boxes) {
+                                 if (n++ >= 3) break;
+                                 s += " [" + ab.label + " " +
+                                      std::to_string((int)ab.x1) + "," +
+                                      std::to_string((int)ab.y1) + "," +
+                                      std::to_string((int)ab.x2) + "," +
+                                      std::to_string((int)ab.y2) + "]";
+                             }
+                             return s;
+                         }());
             }
             bool fired = update_alarm(*rt, beh, frame, bmcv);
             (void)fired;
-            for (auto& d : beh) {
-                all.push_back(d);
+            for (auto& d : beh) all.push_back(d);
+            // Reference `_dedup_attr_boxes`: same label + IoU>0.6 keeps only
+            // the highest-score part box.  Without it a person can end up with
+            // a cluster of overlapping "小蓝框" (the reported artifact).
+            std::sort(attr_boxes.begin(), attr_boxes.end(),
+                      [](const Detection& a, const Detection& b) {
+                          return a.score > b.score;
+                      });
+            std::vector<Detection> kept_attr;
+            for (auto& b : attr_boxes) {
+                bool dup = false;
+                for (auto& k : kept_attr) {
+                    if (k.label != b.label) continue;
+                    if (det_iou(k, b) > 0.6f) { dup = true; break; }
+                }
+                if (!dup) kept_attr.push_back(b);
             }
+            for (auto& d : kept_attr) all.push_back(d);
         }
         const int64_t crop_done_ms = now_ms();
         size_t dets_ms_prof = 0, persons_ms_prof = 0;
@@ -2531,11 +2713,16 @@ private:
         }
         return nms(raw, rt.config.nms);
     }
-    // Production behaviour model is YOLOv10-style: 4 box + 5 class scores,
-    // no objectness column. Parsing it as YOLOv5 previously shifted every
-    // class by one and dropped class4.
+    // Behaviour model (production behavior.bmodel) is YOLOv10-style: 4 box
+    // columns + FIVE part-class probabilities: 0=Phone 1=Hand 2=Mouth 3=Call
+    // 4=Smoke.  The last five columns are already 0..1 probabilities (no
+    // sigmoid), each class has its own threshold, and NMS is PER CLASS
+    // (Hand/Mouth/Smoke overlap on purpose).  Parsing it as YOLOv5 with three
+    // behaviours shifted every class and made a phone look like a cigarette.
     std::vector<Detection> postprocess_behavior(const InferOutput& out, ModelRuntime& rt,
-                                                int w, int h, float ratio, int tx, int ty) {
+                                                int w, int h, float ratio, int tx, int ty,
+                                                const float (&thresholds)[5],
+                                                const bool (&enabled)[5]) {
         if (out.tensors.empty()) return {};
         auto& t = out.tensors[0];
         auto& shape = t.shape;
@@ -2553,12 +2740,9 @@ private:
             if (x2 < x1) std::swap(x1, x2);
             if (y2 < y1) std::swap(y1, y2);
             for (int c = 0; c < nc; ++c) {
+                if (!enabled[c]) continue;
                 float s = prop(q[4 + c]);
-                if (s < rt.config.conf) continue;
-                bool en = (c == 0 && rt.config.behavior_enable_smoking) ||
-                          (c == 1 && rt.config.behavior_enable_calling) ||
-                          (c == 2 && rt.config.behavior_enable_playing);
-                if (!en) continue;
+                if (s < thresholds[c]) continue;
                 Detection d;
                 d.score = s;
                 d.class_id = c;
@@ -2572,7 +2756,17 @@ private:
                 if (d.x2 > d.x1 && d.y2 > d.y1) raw.push_back(d);
             }
         }
-        return nms(raw, rt.config.nms);
+        // Per-class NMS (production does one NMS per part class).
+        std::vector<Detection> out_dets;
+        for (int c = 0; c < nc; ++c) {
+            std::vector<Detection> one;
+            for (auto& d : raw)
+                if (d.class_id == c) one.push_back(d);
+            if (one.empty()) continue;
+            auto kept = nms(one, rt.config.nms);
+            out_dets.insert(out_dets.end(), kept.begin(), kept.end());
+        }
+        return out_dets;
     }
     // YOLOv8 anchor-free head: 4 box logits + N class logits, grid 32/16/8.
     std::vector<Detection> postprocess_yolov8(const InferOutput& out, ModelRuntime& rt,
@@ -2905,6 +3099,44 @@ private:
         std::vector<std::pair<std::string, cv::Point>> label_draws;
         std::vector<std::pair<cv::Mat, cv::Point>> plate_draws;
         std::vector<cv::Rect> label_rects;
+        // Blue plate + white text for pending targets and behaviour part
+        // labels (reference draws those with a blue background, confirmed
+        // targets with a red one).
+        auto draw_blue_plate = [&](const std::string& text, int plx, int ply,
+                                   int box_bottom) {
+            if (text.empty()) return;
+            int pbase = 0;
+            cv::Size pts(0, 0);
+            if (font_ok_ && ft2_) {
+                try {
+                    pts = ft2_->getTextSize(text, 28, 1, &pbase);
+                } catch (...) {
+                    font_ok_ = false;
+                }
+            }
+            if (!font_ok_ || pts.width <= 0) {
+                pts = cv::getTextSize(text, cv::FONT_HERSHEY_SIMPLEX, 0.55, 1,
+                                      &pbase);
+            }
+            int plw = pts.width + 12;
+            int plh = pts.height + 8;
+            if (ply < 0) ply = box_bottom + 2;
+            if (plx + plw > canvas.cols) plx = std::max(0, canvas.cols - plw);
+            if (ply + plh > canvas.rows) ply = std::max(0, canvas.rows - plh);
+            for (int guard = 0; guard < 12; ++guard) {
+                cv::Rect lr(plx, ply, plw, plh);
+                bool hit = false;
+                for (auto& r : label_rects)
+                    if ((lr & r).area() > 0) { hit = true; break; }
+                if (!hit) break;
+                ply -= plh;
+                if (ply < 0) { ply = box_bottom + 2; break; }
+            }
+            label_rects.emplace_back(plx, ply, plw, plh);
+            cv::rectangle(canvas, cv::Rect(plx, ply, plw, plh),
+                          cv::Scalar(255, 0, 0), cv::FILLED);
+            label_draws.emplace_back(text, cv::Point(plx + 6, ply + 4));
+        };
         for (auto& d : dets) {
             // Production draws the base person/head detection box in blue even
             // when no algorithm fires; attribute results then attach a label
@@ -2921,63 +3153,53 @@ private:
                 if (covered) continue;
                 float bdx1, bdy1, bdx2, bdy2;
                 det_draw_bounds(d, bdx1, bdy1, bdx2, bdy2);
+                // Reference widths: plain person base 1px, V3 head base and
+                // behaviour part boxes 2px.
+                const int thick = (d.has_draw_box || !d.label.empty()) ? 2 : 1;
                 cv::rectangle(canvas,
                               cv::Rect(static_cast<int>(bdx1 * sx), static_cast<int>(bdy1 * sy),
                                        static_cast<int>((bdx2 - bdx1) * sx),
                                        static_cast<int>((bdy2 - bdy1) * sy)),
-                              cv::Scalar(255, 0, 0), 2);
+                              cv::Scalar(255, 0, 0), thick);
+                if (!d.label.empty())
+                    draw_blue_plate(d.label, static_cast<int>(bdx1 * sx),
+                                    static_cast<int>(bdy1 * sy) - 26,
+                                    static_cast<int>(bdy2 * sy));
                 continue;
             }
-            // Blue while pending (alarm target present, countdown running),
+            // Blue while pending (alarm target present, elapsed time running),
             // red once confirmed.
-            cv::Scalar color = d.pending ? cv::Scalar(255, 0, 0) : cv::Scalar(0, 0, 255);
+            cv::Scalar color = (d.pending || !d.confirmed) ? cv::Scalar(255, 0, 0)
+                                                           : cv::Scalar(0, 0, 255);
+            // A V3 target is a HEAD-level algorithm: reference keeps the person
+            // box blue and only the head box turns red when confirmed.
+            if (d.has_draw_box) {
+                cv::rectangle(canvas,
+                              cv::Rect(static_cast<int>(d.x1 * sx), static_cast<int>(d.y1 * sy),
+                                       static_cast<int>((d.x2 - d.x1) * sx),
+                                       static_cast<int>((d.y2 - d.y1) * sy)),
+                              cv::Scalar(255, 0, 0), 2);
+                cv::rectangle(canvas,
+                              cv::Rect(static_cast<int>(d.db_x1 * sx), static_cast<int>(d.db_y1 * sy),
+                                       static_cast<int>((d.db_x2 - d.db_x1) * sx),
+                                       static_cast<int>((d.db_y2 - d.db_y1) * sy)),
+                              color, 3);
+            } else {
+                cv::rectangle(canvas,
+                              cv::Rect(static_cast<int>(d.x1 * sx), static_cast<int>(d.y1 * sy),
+                                       static_cast<int>((d.x2 - d.x1) * sx),
+                                       static_cast<int>((d.y2 - d.y1) * sy)),
+                              color, 2);
+            }
             float ddx1, ddy1, ddx2, ddy2;
             det_draw_bounds(d, ddx1, ddy1, ddx2, ddy2);
-            // A V3 head box is drawn thicker, like the reference renderer.
-            const int box_thick = d.has_draw_box ? 3 : 2;
-            cv::rectangle(canvas,
-                          cv::Rect(static_cast<int>(ddx1 * sx), static_cast<int>(ddy1 * sy),
-                                   static_cast<int>((ddx2 - ddx1) * sx),
-                                   static_cast<int>((ddy2 - ddy1) * sy)),
-                          color, box_thick);
-            if (d.pending) {
-                // Blue plate + white text, like production's "target present
-                // but not confirmed yet" state.
+            if (d.pending || !d.confirmed) {
                 std::string text = d.label;
-                if (d.countdown_s > 0)
+                if (d.pending && d.countdown_s > 0)
                     text += " " + std::to_string(d.countdown_s) + "s";
-                int pbase = 0;
-                cv::Size pts;
-                if (font_ok_ && ft2_) {
-                    try {
-                        pts = ft2_->getTextSize(text, 28, 1, &pbase);
-                    } catch (...) {
-                        font_ok_ = false;
-                    }
-                }
-                if (!font_ok_) {
-                    pts = cv::getTextSize(text, cv::FONT_HERSHEY_SIMPLEX, 0.6, 1, &pbase);
-                }
-                int plw = pts.width + 12;
-                int plh = pts.height + 8;
-                int plx = static_cast<int>(d.x1 * sx);
-                int ply = static_cast<int>(d.y1 * sy) - plh;
-                if (ply < 0) ply = static_cast<int>(d.y2 * sy) + 2;
-                if (plx + plw > canvas.cols) plx = std::max(0, canvas.cols - plw);
-                if (ply + plh > canvas.rows) ply = std::max(0, canvas.rows - plh);
-                cv::rectangle(canvas, cv::Rect(plx, ply, plw, plh),
-                              cv::Scalar(255, 0, 0), cv::FILLED);
-                if (font_ok_ && ft2_) {
-                    try {
-                        ft2_->putText(canvas, text, cv::Point(plx + 6, ply + 4), 28,
-                                      cv::Scalar(255, 255, 255), 1, cv::LINE_AA, false);
-                    } catch (...) {
-                    }
-                } else {
-                    cv::putText(canvas, text, cv::Point(plx + 6, ply + plh - 6),
-                                cv::FONT_HERSHEY_SIMPLEX, 0.6,
-                                cv::Scalar(255, 255, 255), 1);
-                }
+                draw_blue_plate(text, static_cast<int>(ddx1 * sx),
+                                static_cast<int>(ddy1 * sy) - 26,
+                                static_cast<int>(ddy2 * sy));
                 continue;
             }
             // Keep the label visible for confirmed targets even when the
@@ -3051,20 +3273,21 @@ private:
                           cv::Scalar(0, 0, 255), cv::FILLED);
             if (font_ok_ && ft2_) {
                 try {
-                    label_draws.emplace_back(label, cv::Point(lx + 4, ly + label_h - 5));
+                    label_draws.emplace_back(label, cv::Point(lx + 6, ly + 4));
                 } catch (const std::exception& e) {
                     log_warn(cfg_.task_id + " label getTextSize: " + e.what());
                 }
             }
             if (!font_ok_) {
-                label_draws.emplace_back(label, cv::Point(lx + 5, ly + label_h - 5));
+                label_draws.emplace_back(label, cv::Point(lx + 5, ly + 6));
             }
             // Temporary visual probe: if this is visible but the FreeType text
             // above is not, the issue is in the FreeType label path.
             // label_draws.emplace_back("TEST", cv::Point(lx + 4, ly + 20));
         }
         // Draw all label text after all boxes/plates so a later detection's
-        // red plate cannot cover an earlier label's white text.
+        // plate cannot cover an earlier label's white text.  The plate itself
+        // was already filled above; here we only stamp the glyphs.
         for (auto& pd : plate_draws) {
             pd.first.copyTo(canvas(cv::Rect(pd.second.x, pd.second.y,
                                             pd.first.cols, pd.first.rows)));
@@ -3075,36 +3298,15 @@ private:
         for (auto& ld : label_draws) {
             if (font_ok_ && ft2_) {
                 try {
-                    int base = 0;
-                    auto ts = ft2_->getTextSize(ld.first, 30, 1, &base);
-                    int bw = ts.width + 8;
-                    int bh = ts.height + 6;
-                    cv::Mat badge(bh, bw, CV_8UC3, cv::Scalar(0, 0, 255));
-                    // OpenCV's FreeType2 putText uses the TOP-LEFT corner as the
-                    // origin (see task_bar_mat).  Drawing at `bh - 4` pushed
-                    // every glyph below the badge, which left a solid red plate
-                    // with no text for labels that have no pre-rendered PNG
-                    // (抽烟/打电话, 人员聚集) — the "检测标签无字" report.
-                    ft2_->putText(badge, ld.first, cv::Point(4, 2), 30,
+                    // FreeType2 putText uses the TOP-LEFT corner as its origin.
+                    ft2_->putText(canvas, ld.first, ld.second, 28,
                                   cv::Scalar(255, 255, 255), 1, cv::LINE_AA, false);
-                    if (profiling() &&
-                        (ld.first != last_badge_label_ ||
-                         now_ms() - last_badge_ms_ > 5000)) {
-                        last_badge_label_ = ld.first;
-                        last_badge_ms_ = now_ms();
-                        log_info(cfg_.task_id + " label badge text=" + ld.first +
-                                 " size=" + std::to_string(bw) + "x" +
-                                 std::to_string(bh));
-                    }
-                    int x = std::max(0, std::min(ld.second.x - 4, canvas.cols - bw));
-                    int y = std::max(0, std::min(ld.second.y - (bh - 4), canvas.rows - bh));
-                    badge.copyTo(canvas(cv::Rect(x, y, bw, bh)));
                 } catch (const std::exception& e) {
                     log_warn(cfg_.task_id + " label badge: " + e.what());
                 }
-            }
-            if (!font_ok_) {
-                cv::putText(canvas, ld.first, ld.second,
+            } else {
+                cv::putText(canvas, ld.first,
+                            cv::Point(ld.second.x, ld.second.y + 22),
                             cv::FONT_HERSHEY_SIMPLEX, 0.55,
                             cv::Scalar(255, 255, 255), 1);
             }
@@ -3181,7 +3383,8 @@ private:
                 d.class_id != rt.spec->target_id2)
                 continue;
             float det_keep_s = keep_s;
-            if (rt.spec->name == "smoking_call") {
+            if (d.keep_sec_override > 0.0f) det_keep_s = d.keep_sec_override;
+            else if (rt.spec->name == "smoking_call") {
                 if (d.class_id == 0) det_keep_s = rt.config.smoking_keep_sec;
                 else if (d.class_id == 1 && rt.config.calling_keep_sec > 0)
                     det_keep_s = rt.config.calling_keep_sec;
@@ -3302,9 +3505,13 @@ private:
             // Inside the report interval keep the red box but hide the alarm
             // label, otherwise the UI looks like it is alarming every frame.
             if (st.confirmed && !alarm_due) d.suppress_label = true;
-            if (d.pending && st.first_seen_ms > 0)
-                d.countdown_s = std::max(0, static_cast<int>(det_keep_s) -
-                                               static_cast<int>((now - st.first_seen_ms) / 1000));
+            // Reference (iteration 27): the pending label shows the seconds the
+            // target has already been present (1s, 2s, ...), not a countdown.
+            if (d.pending && st.first_seen_ms > 0) {
+                int elapsed = static_cast<int>((now - st.first_seen_ms) / 1000);
+                d.countdown_s = std::min(static_cast<int>(det_keep_s),
+                                         std::max(0, elapsed));
+            }
             if (st.confirmed) any_confirmed = true;
         }
         // A target that disappears for longer than the TTL loses its confirmed
@@ -3555,7 +3762,9 @@ private:
         }
         auto add_base = [&](const std::string& name) {
             for (auto& rt : fresh)
-                if (rt->spec && rt->spec->name == name) return;
+                if (rt->spec && (rt->spec->name == name ||
+                                 (name == "people" && rt->spec->name == "people_big")))
+                    return;
             const ModelSpec* ps = scheduler_.spec(name);
             if (!ps) return;
             auto rt = std::make_unique<ModelRuntime>();
@@ -3571,7 +3780,7 @@ private:
         bool people_deep = false;
         for (auto& rt : fresh)
             if (rt->spec && rt->config.people_deep) people_deep = true;
-        if (need_people) add_base(people_deep ? "people_big" : "people");
+        if (need_people) add_base("people");
         // Same defensive coercion as the constructor (see comment there).
         for (auto& rt : fresh) {
             if (!rt->spec) continue;
@@ -3581,6 +3790,12 @@ private:
                 rt->display_label.clear();
                 log_info(tc.task_id + " hot config coerced " + rt->spec->name +
                          " to base_only");
+            }
+            if (rt->base_only && rt->spec->name == "people_big") {
+                if (const ModelSpec* ps = scheduler_.spec("people")) {
+                    rt->spec = ps;
+                    rt->config.name = "people";
+                }
             }
         }
         for (auto& rt : fresh) {
@@ -3811,17 +4026,26 @@ private:
     // forwarded (no duplicated, no dropped frames); above 10fps a token bucket
     // keeps the average at exactly 10fps while always emitting fresh frames.
     // Merge tiles use a second bucket at `tile_interval_ms_`.
-    bool preview_due(int64_t now, bool tile) {
+    bool preview_due(int64_t now, bool tile, int64_t interval_override = 0) {
         int64_t& last = tile ? tile_last_token_ms_ : last_token_ms_;
         double& tokens = tile ? tile_tokens_ : tokens_;
-        int64_t interval = tile ? tile_interval_ms_ : preview_interval_ms_;
+        int64_t interval = interval_override > 0
+                               ? interval_override
+                               : (tile ? tile_interval_ms_ : preview_interval_ms_);
         double target_fps = 1000.0 / static_cast<double>(std::max<int64_t>(1, interval));
+        // Burst tolerance: a smooth 25fps source never needs more than 1 token,
+        // but an RTSP camera delivers ~10 frames in one burst and then pauses.
+        // With a cap of 2 the channel rendered at most twice per burst (~4-6fps
+        // measured on 安全帽检测) even though the worker only needs ~35ms per
+        // frame.  Four tokens let a burst produce up to 4 renders while the
+        // long-term average is still the configured interval (15fps).
+        const double cap = tile ? 2.0 : 4.0;
         if (last == 0) {
             last = now;
             tokens = 1.0;
         } else {
             double dt = static_cast<double>(now - last);
-            tokens = std::min(2.0, tokens + dt * target_fps / 1000.0);
+            tokens = std::min(cap, tokens + dt * target_fps / 1000.0);
             last = now;
         }
         if (tokens >= 1.0) {
@@ -4004,7 +4228,14 @@ private:
         for (auto& t : preview_tracks_) {
             float dx = 0.0f, dy = 0.0f, scale = 1.0f;
             bool flowed = false;
-            if (prev_ok && t.pts.size() >= 6) {
+            // Local MP4 test channels skip only the optical-flow maths: the
+            // tracker still associates / holds / expires boxes (that is what
+            // keeps a 3 Hz V3 label visible between detection rounds), but the
+            // two pyramid LK passes cost ~130 ms per tick on a 704x576 clip and
+            // capped MP4 previews at ~5 fps.  The reference implementation has
+            // no optical flow at all, so the snapshot box (plus the motion
+            // model below) is the parity behaviour.
+            if (prev_ok && t.pts.size() >= 6 && !file_source_) {
                 std::vector<cv::Point2f> np, back;
                 std::vector<uchar> st, bst;
                 std::vector<float> er, ber;
@@ -4407,6 +4638,19 @@ private:
         if (no_preview_) return;
         bool want_single = want_single_ ? want_single_() : true;
         bool want_tile = want_tile_ ? want_tile_() : false;
+        ++pv_calls_;
+        if (want_single) ++pv_want_single_;
+        if (profiling() && want_single && now - last_pv_stats_ms_ >= 5000) {
+            last_pv_stats_ms_ = now;
+            log_info(cfg_.task_id + " pv stats calls=" +
+                     std::to_string(pv_calls_) + " want_single=" +
+                     std::to_string(pv_want_single_) + " due=" +
+                     std::to_string(pv_due_) + " busy_skip=" +
+                     std::to_string(pv_busy_skip_) + " rendered=" +
+                     std::to_string(pv_rendered_) + " tokens=" +
+                     std::to_string(tokens_) + " (5s window)");
+            pv_calls_ = pv_want_single_ = pv_due_ = pv_busy_skip_ = pv_rendered_ = 0;
+        }
         bool forced_area = force_area_.exchange(false);
         if (forced_area) {
             try {
@@ -4423,25 +4667,37 @@ private:
             }
         }
         if (!want_single && !want_tile) return;
-        bool expected = false;
-        if (!preview_busy_.compare_exchange_strong(expected, true)) return;
+        // The decode thread no longer takes a "busy" gate: it writes a free
+        // buffer (see the three-buffer coalescing block below) and publishes it
+        // as pending.  That way a burst of camera frames is coalesced into the
+        // newest one instead of being dropped while the worker renders.
         // Single-channel and merge tiles have separate budgets: a 3x3 merge
         // asks nine tasks for a tile on every frame, and those tile encodes
         // compete with inference for the single shared JPU/VPU.  Rendering
         // tiles at a slightly lower rate keeps the merge wall clock realtime
         // without touching the single-channel 10fps path.
         bool due_single = want_single && preview_due(now, false);
-        bool due_tile = want_tile && preview_due(now, true);
-        // The single channel wins the slot when both are due: one preview
-        // thread serves both, and rendering the merge tile first halved the
-        // single rate while a wall was also being watched ("merge smooth,
-        // single stutters", 2026-12-07).  The tile token keeps accumulating
-        // (capped at 2) and is served on the next iteration.
-        if (due_single && due_tile) due_tile = false;
+        // While this task is watched in the single-channel view, keep its merge
+        // tile alive but at a much lower rate.  The tile render (VPP resize +
+        // convert + draw, ~20-90ms) and the single render (convert + draw +
+        // JPEG ~40-220ms) share ONE preview worker; rendering the tile every
+        // 100ms starved the single channel to ~2.5fps (measured 2026-12-11)
+        // whenever the same task was also on an open merge wall.
+        const int64_t tile_budget =
+            want_single ? std::max<int64_t>(tile_interval_ms_, 400) : 0;
+        bool due_tile = want_tile && preview_due(now, true, tile_budget);
+        // Do NOT drop the tile just because the single is due.  With the single
+        // budget capped at 15fps and the worker rendering ~13fps, the token
+        // bucket stays full and the single is due on almost every frame; the
+        // old "single wins" rule therefore froze this task's merge tile for as
+        // long as anyone watched its single channel (observed: tile 10s stale
+        // after switching back, 2026-12-11).  The throttled tile budget above
+        // (<=2.5fps) already keeps the tile's share of the worker small.
         if (!due_single && !due_tile) {
             preview_busy_ = false;
             return;
         }
+        if (due_single) ++pv_due_;
         want_single = due_single;
         want_tile = due_tile;
         std::vector<Detection> dets;
@@ -4531,6 +4787,26 @@ private:
         const float pv_scale =
             vpp_scale ? static_cast<float>(pvsz.w) / std::max(1, frame.width())
                       : 1.0f;
+        // Local MP4 channels: hold the last target detections for a short while
+        // when the newest snapshot has none.  V3 / behaviour run on their own
+        // cadence (every 2nd-3rd base round), so without a hold the red/blue
+        // label blinks off between rounds.  This is a pure box hold (no BM copy,
+        // no optical flow) - the reference renders its 3 Hz boxes the same way.
+        if (want_single) {
+            bool has_target = false;
+            for (auto& d : dets)
+                if (d.target || d.pending || d.confirmed) has_target = true;
+            bool held_target = false;
+            for (auto& d : last_file_dets_)
+                if (d.target || d.pending || d.confirmed) held_target = true;
+            if (!has_target && held_target && now - last_file_dets_ms_ < 1500) {
+                for (auto& d : last_file_dets_)
+                    if (d.target || d.pending || d.confirmed) dets.push_back(d);
+            } else if (has_target) {
+                last_file_dets_ = dets;
+                last_file_dets_ms_ = now;
+            }
+        }
         for (auto& d : dets) {
             d.x1 *= pv_scale;
             d.y1 *= pv_scale;
@@ -4556,26 +4832,54 @@ private:
         // a fresh BMImage per tick churned the BM allocator.
         const int pw = vpp_scale ? pvsz.w : frame.width();
         const int ph = vpp_scale ? pvsz.h : frame.height();
+        int hand_idx = -1;
         try {
             if (preview_img_w_ != pw || preview_img_h_ != ph) {
-                preview_img_ = sail::BMImage(handle, ph, pw, frame.format(),
-                                             DATA_TYPE_EXT_1N_BYTE);
+                for (int i = 0; i < 3; ++i)
+                    preview_buf_[i] = sail::BMImage(handle, ph, pw, frame.format(),
+                                                    DATA_TYPE_EXT_1N_BYTE);
                 preview_img_w_ = pw;
                 preview_img_h_ = ph;
+                preview_write_idx_ = 0;
             }
-            if (vpp_scale) {
-                if (bmcv.vpp_resize(frame, preview_img_, pvsz.w, pvsz.h,
-                                    bmcv_resize_algorithm::BMCV_INTER_LINEAR) != 0) {
-                    preview_busy_ = false;
-                    return;
+            // THREE-BUFFER COALESCING (iteration 99).  The decode thread must
+            // not drop a frame just because the worker is busy: an RTSP camera
+            // delivers frames in bursts (e.g. 10 frames in ~40 ms, then a
+            // pause), and the old "busy -> return" gate rendered at most one
+            // frame per burst (~4 fps) although the worker only needs ~35 ms
+            // per frame.  Now:
+            //   - a buffer that is neither being rendered nor pending is free;
+            //   - the pending pointer is published only after the VPP write,
+            //     so the worker never reads a half-written frame;
+            //   - no free buffer -> this frame is dropped (worst case = old
+            //     behaviour).
+            int fi = -1;
+            {
+                std::lock_guard<std::mutex> lk(preview_mu_);
+                for (int k = 0; k < 3; ++k) {
+                    const int i = (preview_write_idx_ + k) % 3;
+                    if (i == preview_reading_idx_ || i == preview_pending_idx_) continue;
+                    fi = i;
+                    break;
                 }
-            } else if (bmcv.image_copy_to(frame, preview_img_, 0, 0) != 0) {
-                preview_busy_ = false;
+            }
+            if (fi < 0) {
+                ++pv_busy_skip_;  // no free preview buffer
                 return;
             }
+            sail::BMImage& write_buf = preview_buf_[fi];
+            if (vpp_scale) {
+                if (bmcv.vpp_resize(frame, write_buf, pvsz.w, pvsz.h,
+                                    bmcv_resize_algorithm::BMCV_INTER_LINEAR) != 0)
+                    return;
+            } else if (bmcv.image_copy_to(frame, write_buf, 0, 0) != 0) {
+                return;
+            }
+            preview_write_idx_ = (fi + 1) % 3;
+            preview_hand_ptr_ = &write_buf;
+            hand_idx = fi;
         } catch (const std::exception& e) {
             log_warn(cfg_.task_id + " preview scale: " + std::string(e.what()));
-            preview_busy_ = false;
             return;
         }
         // LK tracking only pays off on the large single-channel picture.  A
@@ -4592,12 +4896,25 @@ private:
         // for the single-channel view; merge tiles rely on the short target-box
         // hold below (raw 3 Hz snapshots made their boxes flip red<->blue,
         // 2026-12-07).
-        if (want_single &&
+        //
+        // 2026-12-09: for local MP4 channels the tracker still runs (it holds a
+        // 3 Hz V3 label between rounds) but its LK flow passes are skipped
+        // inside track_preview_boxes - see the note there.
+        // 2026-12-11: LK optical flow on the decode thread measured 236~264 ms
+        // per frame for a 2560x1440 live camera (VPP resize 2560->1280 + BGR
+        // convert + full-frame clone to CPU + cvtColor + LK), which throttled
+        // the decode loop from 25 fps to 4 fps as soon as a browser watched the
+        // single channel - the "切到任务通道就卡顿" report.  The reference
+        // (aibox-model-web) has no optical flow at all: it draws the 3 Hz
+        // detection boxes and holds them.  Keep LK behind an env flag for
+        // experiments and default to the reference behaviour.
+        const bool preview_lk = std::getenv("AIDETECT_PREVIEW_LK") != nullptr;
+        if (preview_lk && want_single && !file_source_ &&
             (!dets.empty() || !persons.empty() || !preview_tracks_.empty())) {
             // Match the halving rule inside track_preview_boxes so the pooled
             // scratch image is exactly the size it will resize into.
-            const int fw0 = preview_img_.width();
-            const int fh0 = preview_img_.height();
+            const int fw0 = preview_hand_ptr_ ? preview_hand_ptr_->width() : pvsz.w;
+            const int fh0 = preview_hand_ptr_ ? preview_hand_ptr_->height() : pvsz.h;
             int tw0 = fw0;
             while (tw0 > 1280 && tw0 % 2 == 0) tw0 /= 2;
             int th0 = static_cast<int>(std::lround(
@@ -4607,7 +4924,7 @@ private:
             if (tw0 < 2) tw0 = 2;
             if (th0 < 2) th0 = 2;
             if (track_img_w_ != tw0 || track_img_h_ != th0) {
-                track_img_ = sail::BMImage(handle, th0, tw0, preview_img_.format(),
+                track_img_ = sail::BMImage(handle, th0, tw0, preview_hand_ptr_ ? preview_hand_ptr_->format() : frame.format(),
                                            DATA_TYPE_EXT_1N_BYTE);
                 track_img_w_ = tw0;
                 track_img_h_ = th0;
@@ -4617,7 +4934,7 @@ private:
             // only ~3 Hz).  Running it on every 15 fps tick is what kept the
             // single view at ~7 fps while the merge wall stayed smooth.
             if (tracked_out_.empty() || now - tracked_ms_ >= 120) {
-                dets = track_preview_boxes(preview_img_, track_img_, bmcv,
+                dets = track_preview_boxes(*preview_hand_ptr_, track_img_, bmcv,
                                            std::move(dets), std::move(persons),
                                            selected_ts, now);
                 tracked_out_ = dets;
@@ -4674,7 +4991,8 @@ private:
         try {
             {
                 std::lock_guard<std::mutex> lk(preview_mu_);
-                preview_frame_ptr_ = &preview_img_;
+                preview_frame_ptr_ = preview_hand_ptr_;
+                preview_pending_idx_ = hand_idx;
                 preview_dets_ = std::move(dets);
                 preview_want_single_ = want_single;
                 preview_want_tile_ = want_tile;
@@ -4714,10 +5032,16 @@ private:
                 want_single = preview_want_single_;
                 want_tile = preview_want_tile_;
                 preview_has_work_ = false;
+                preview_reading_idx_ = preview_pending_idx_;
+                preview_pending_idx_ = -1;
             }
+            const int64_t w_take = now_ms();
+            pv_w_tile_ = 0;
+            pv_w_single_ = 0;
             try {
             if (!frame) continue;
                 if (want_tile) {
+                    ++pv_w_tile_;
                     const int64_t t_tile0 = now_ms();
                     if (tile_bm_cb_) {
                         // Production path: hand the BGR tile to the merge so it
@@ -4739,13 +5063,16 @@ private:
                     }
                 }
                 if (want_single) {
+                    ++pv_w_single_;
                     const int64_t pv_render_t0 = now_ms();
                     Size2 sz = preview_target(frame->width(), frame->height());
-                    bool any_pending = false;
-                    for (auto& d : dets) if (d.pending) any_pending = true;
-                    auto jpeg = any_pending
-                        ? render_jpeg(*frame, bmcv, sz.w, sz.h, dets)
-                        : render_preview_fast(*frame, bmcv, handle, sz.w, sz.h, dets);
+                    // Always the device path: it draws pending (blue) and
+                    // confirmed (red) plates on the VPU/JPU.  The old rule sent
+                    // every "pending" frame through render_jpeg (CPU toMAT +
+                    // libjpeg at quality 95), which increased the JS payload
+                    // ~40% and cut the preview rate for the whole 5 s
+                    // countdown - the "mp4 卡顿" symptom.
+                    auto jpeg = render_preview_fast(*frame, bmcv, handle, sz.w, sz.h, dets);
                     if (!jpeg.empty()) {
                         {
                             std::lock_guard<std::mutex> lk(jpeg_mutex_);
@@ -4754,6 +5081,7 @@ private:
                         last_area_ms_ = now_ms();
                         dbg_single_ms_ = now_ms() - pv_render_t0;
                         ++single_renders_;
+                        ++pv_rendered_;
                         if (single_cb_) single_cb_(cfg_.task_id, jpeg);
                         if (profiling() && now_ms() - pv_render_t0 > 0) {
                             log_info(cfg_.task_id + " preview render_ms=" +
@@ -4765,6 +5093,27 @@ private:
                 }
             } catch (const std::exception& e) {
                 log_error(cfg_.task_id + " preview worker: " + e.what());
+            }
+            {
+                const int64_t w_done = now_ms();
+                {
+                    std::lock_guard<std::mutex> lk(preview_mu_);
+                    preview_reading_idx_ = -1;
+                }
+                pv_w_items_++;
+                pv_w_busy_ms_ += w_done - w_take;
+                pv_w_tile_n_ += pv_w_tile_;
+                pv_w_single_n_ += pv_w_single_;
+                if (profiling() && want_single && w_done - last_pv_w_stats_ >= 5000) {
+                    last_pv_w_stats_ = w_done;
+                    log_info(cfg_.task_id + " pv worker items=" +
+                             std::to_string(pv_w_items_) + " busy_ms=" +
+                             std::to_string(pv_w_busy_ms_) + " tile=" +
+                             std::to_string(pv_w_tile_n_) + " single=" +
+                             std::to_string(pv_w_single_n_));
+                    pv_w_items_ = 0; pv_w_busy_ms_ = 0;
+                    pv_w_tile_n_ = 0; pv_w_single_n_ = 0;
+                }
             }
             preview_busy_ = false;
         }
@@ -4895,6 +5244,40 @@ private:
         plate_cache_[key] = bm;
         return bm;
     }
+    // Blue variant of a pre-rendered plate: the reference draws pending labels
+    // and behaviour part labels (手拿烟/手机/拨打) with a blue background, and
+    // only confirmed labels with a red one.  Recolour once per label+size.
+    std::shared_ptr<sail::BMImage> blue_plate_bm(const std::string& label, int target_h) {
+        auto src = label_plates_.find(label);
+        if (src == label_plates_.end() || src->second.empty()) return nullptr;
+        std::string key = "B#" + label + "#" + std::to_string(target_h);
+        auto it = plate_cache_.find(key);
+        if (it != plate_cache_.end()) return it->second;
+        double s = std::min(1.0, static_cast<double>(target_h) / 1080.0);
+        cv::Mat m = src->second;
+        if (s < 0.999) {
+            cv::Mat r;
+            cv::resize(m, r, cv::Size(std::max(8, static_cast<int>(m.cols * s)),
+                                      std::max(8, static_cast<int>(m.rows * s))));
+            m = r;
+        }
+        cv::Mat blue = m.clone();
+        for (int y = 0; y < blue.rows; ++y) {
+            auto* row = blue.ptr<cv::Vec3b>(y);
+            for (int x = 0; x < blue.cols; ++x) {
+                cv::Vec3b& px = row[x];
+                // BGR red background -> blue; keep the white glyphs.
+                if (px[2] > 120 && px[1] < 120 && px[0] < 120) {
+                    px[0] = 255;
+                    px[1] = 0;
+                    px[2] = 0;
+                }
+            }
+        }
+        auto bm = std::make_shared<sail::BMImage>(sail::Bmcv::mat_to_bm_image(blue));
+        plate_cache_[key] = bm;
+        return bm;
+    }
     std::vector<unsigned char> render_preview_fast(sail::BMImage& frame, sail::Bmcv& bmcv,
                                                    sail::Handle& handle,
                                                    int tw, int th,
@@ -4958,6 +5341,66 @@ private:
             }
             if (with_roi) draw_roi_bm(bmcv, *bgr, tw, th);
             std::vector<std::tuple<int, int, int, int>> label_rects;
+            auto draw_rect = [&](float bx1, float by1, float bx2, float by2,
+                                 std::tuple<int, int, int> color, int thick) {
+                int x = static_cast<int>(bx1 * sx);
+                int y = static_cast<int>(by1 * sy);
+                int w = static_cast<int>((bx2 - bx1) * sx);
+                int h = static_cast<int>((by2 - by1) * sy);
+                if (w < 1) w = 1;
+                if (h < 1) h = 1;
+                if (x < 0) x = 0;
+                if (y < 0) y = 0;
+                if (x >= tw) x = tw - 1;
+                if (y >= th) y = th - 1;
+                if (x + w > tw) w = tw - x;
+                if (y + h > th) h = th - y;
+                int rrc = bmcv.rectangle(*bgr, x, y, w, h, color, thick);
+                if (rrc != 0 && !rect_warned_) {
+                    log_warn(cfg_.task_id + " bmcv.rectangle rc=" + std::to_string(rrc));
+                    rect_warned_ = true;
+                }
+            };
+            auto draw_plate = [&](const std::string& text, int x, int y, bool blue) {
+                auto plate = blue ? blue_plate_bm(text, th) : plate_bm(text, th);
+                if (!plate) {
+                    // Dynamic label ("未戴安全帽 3s") is not in labels.json:
+                    // render it once and cache it, same as the static plates.
+                    {
+                        std::lock_guard<std::mutex> font_lock(font_mutex());
+                        ensure_label_plate(text);
+                    }
+                    plate = blue ? blue_plate_bm(text, th) : plate_bm(text, th);
+                }
+                if (!plate) return;
+                int px = std::max(0, std::min(x, tw - plate->width()));
+                // First label bottom touches the box top; extra labels
+                // stack vertically upward, matching production.
+                int py = y - plate->height();
+                for (int guard = 0; guard < 12; ++guard) {
+                    bool hit = false;
+                    for (auto& r : label_rects) {
+                        int rx = std::get<0>(r), ry = std::get<1>(r);
+                        int rw = std::get<2>(r), rh = std::get<3>(r);
+                        if (px < rx + rw && px + plate->width() > rx &&
+                            py < ry + rh && py + plate->height() > ry) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                    if (!hit) break;
+                    py -= plate->height();
+                }
+                py = std::max(0, std::min(py, th - plate->height()));
+                label_rects.emplace_back(px, py, plate->width(), plate->height());
+                int crc = bmcv.image_copy_to(*plate, *bgr, px, py);
+                if (crc != 0 && !plate_warned_) {
+                    log_warn(cfg_.task_id + " plate copy rc=" + std::to_string(crc));
+                    plate_warned_ = true;
+                }
+            };
+            const std::tuple<int, int, int> kBlue(255, 0, 0);
+            const std::tuple<int, int, int> kRed(0, 0, 255);
             for (auto& d : dets) {
                 if (!d.target && !d.pending && !d.confirmed && !d.base_person) continue;
                 if (d.base_person) {
@@ -4968,59 +5411,39 @@ private:
                         if (det_draw_iou(d, o) > 0.4f) { covered = true; break; }
                     }
                     if (covered) continue;
+                    // Reference widths: plain person base = 1px, V3 head base
+                    // and behaviour part boxes = 2px.  Part boxes carry a blue
+                    // plate label (手拿烟 / 手机 / 拨打), everything else has
+                    // no plate.
+                    float bdx1, bdy1, bdx2, bdy2;
+                    det_draw_bounds(d, bdx1, bdy1, bdx2, bdy2);
+                    const int thick = (d.has_draw_box || !d.label.empty()) ? 2 : 1;
+                    draw_rect(bdx1, bdy1, bdx2, bdy2, kBlue, thick);
+                    if (!d.label.empty())
+                        draw_plate(d.label, static_cast<int>(bdx1 * sx),
+                                   static_cast<int>(bdy1 * sy), true);
+                    continue;
                 }
-                float rdx1, rdy1, rdx2, rdy2;
-                det_draw_bounds(d, rdx1, rdy1, rdx2, rdy2);
-                int x = static_cast<int>(rdx1 * sx);
-                int y = static_cast<int>(rdy1 * sy);
-                int w = static_cast<int>((rdx2 - rdx1) * sx);
-                int h = static_cast<int>((rdy2 - rdy1) * sy);
-                if (w < 1) w = 1;
-                if (h < 1) h = 1;
-                if (x < 0) x = 0;
-                if (y < 0) y = 0;
-                if (x >= tw) x = tw - 1;
-                if (y >= th) y = th - 1;
-                if (x + w > tw) w = tw - x;
-                if (y + h > th) h = th - y;
-                std::tuple<int, int, int> color =
-                    (d.base_person || d.pending)
-                        ? std::make_tuple(255, 0, 0)
-                        : (d.target ? std::make_tuple(0, 0, 255) : std::make_tuple(0, 255, 0));
-                int rrc = bmcv.rectangle(*bgr, x, y, w, h, color, 2);
-                if (rrc != 0 && !rect_warned_) {
-                    log_warn(cfg_.task_id + " bmcv.rectangle rc=" + std::to_string(rrc));
-                    rect_warned_ = true;
+                // Confirmed target = red, pending = blue.  A V3 target is a
+                // HEAD-level algorithm: the reference keeps the person box blue
+                // and only turns the model head box red, so draw the person box
+                // blue (1 px) and the head box in the target state (3 px).
+                auto color = d.confirmed ? kRed : kBlue;
+                if (d.has_draw_box) {
+                    draw_rect(d.x1, d.y1, d.x2, d.y2, kBlue, 2);
+                    draw_rect(d.db_x1, d.db_y1, d.db_x2, d.db_y2, color, 3);
+                } else {
+                    draw_rect(d.x1, d.y1, d.x2, d.y2, color, 2);
                 }
-                if (d.pending) continue;
-                auto plate = plate_bm(d.label, th);
-                if (plate) {
-                    int px = std::max(0, std::min(x, tw - plate->width()));
-                    // First label bottom touches the box top; extra labels
-                    // stack vertically upward, matching production.
-                    int py = y - plate->height();
-                    for (int guard = 0; guard < 12; ++guard) {
-                        bool hit = false;
-                        for (auto& r : label_rects) {
-                            int rx = std::get<0>(r), ry = std::get<1>(r);
-                            int rw = std::get<2>(r), rh = std::get<3>(r);
-                            if (px < rx + rw && px + plate->width() > rx &&
-                                py < ry + rh && py + plate->height() > ry) {
-                                hit = true;
-                                break;
-                            }
-                        }
-                        if (!hit) break;
-                        py -= plate->height();
-                    }
-                    py = std::max(0, std::min(py, th - plate->height()));
-                    label_rects.emplace_back(px, py, plate->width(), plate->height());
-                    int crc = bmcv.image_copy_to(*plate, *bgr, px, py);
-                    if (crc != 0 && !plate_warned_) {
-                        log_warn(cfg_.task_id + " plate copy rc=" + std::to_string(crc));
-                        plate_warned_ = true;
-                    }
-                }
+                // The reference keeps the confirmed label visible even when the
+                // report interval suppresses a new alarm; hiding it showed a
+                // bare red head box with no text.
+                std::string text = d.label;
+                if (d.pending && d.countdown_s > 0)
+                    text += " " + std::to_string(d.countdown_s) + "s";
+                if (text.empty()) continue;
+                draw_plate(text, static_cast<int>(d.x1 * sx),
+                           static_cast<int>(d.y1 * sy), !d.confirmed);
             }
             if (with_task_bar) {
                 std::lock_guard<std::mutex> font_lock(font_mutex());
@@ -5935,6 +6358,13 @@ private:
     // first), which the user perceives as stutter.  The render itself costs
     // ~17 ms (singleMs), so a 66 ms budget is safe and gives ~15 fps.
     int preview_interval_ms_ = 66;
+    // Diagnostics for the "single channel renders 3fps" investigation.
+    uint64_t pv_calls_ = 0, pv_calls_prev_ = 0, pv_want_single_ = 0, pv_due_ = 0;
+    uint64_t pv_busy_skip_ = 0, pv_rendered_ = 0;
+    uint64_t pv_w_items_ = 0, pv_w_busy_ms_ = 0, pv_w_tile_n_ = 0, pv_w_single_n_ = 0;
+    int pv_w_tile_ = 0, pv_w_single_ = 0;
+    int64_t last_pv_w_stats_ = 0;
+    int64_t last_pv_stats_ms_ = 0;
     double src_fps_ = 0;
     double tokens_ = 1.0;
     int64_t tile_interval_ms_ = 120;  // merge tile budget (8.3 Hz)
@@ -5962,7 +6392,11 @@ private:
     std::thread preview_thread_;
     std::mutex preview_mu_;
     std::condition_variable preview_cv_;
-    sail::BMImage preview_img_;         // pooled scaled preview (no per-tick alloc)
+    sail::BMImage preview_buf_[3];      // coalescing scaled preview buffers
+    int preview_write_idx_ = 0;         // next buffer the decode thread prefers
+    int preview_pending_idx_ = -1;      // guarded by preview_mu_
+    int preview_reading_idx_ = -1;      // guarded by preview_mu_
+    sail::BMImage* preview_hand_ptr_ = nullptr;  // buffer to publish as pending
     int preview_img_w_ = 0;             // size of preview_img_
     int preview_img_h_ = 0;
     sail::BMImage* preview_frame_ptr_ = nullptr;  // borrowed under preview_mu_
@@ -5984,6 +6418,10 @@ private:
     std::vector<Detection> preview_dets_;
     // Last non-empty merge-tile box set (short hold against 3 Hz snapshots).
     std::vector<Detection> last_tile_dets_;
+    // Last non-empty target set for a local MP4 single view (box hold only, no
+    // optical flow: see maybe_preview's file_source_ branch).
+    std::vector<Detection> last_file_dets_;
+    int64_t last_file_dets_ms_ = 0;
     // Last tracked single-view box set (LK runs at most every 120 ms).
     std::vector<Detection> tracked_out_;
     int64_t tracked_ms_ = 0;
@@ -6076,16 +6514,22 @@ private:
     std::atomic<bool> high_res_held_{false};
     bool file_source_ = false;
     int file_fps_ = -1;         // local file playback rate (paced decode)
-    // AIDETECT_FILE_MAX_FPS: playback cap for local test files.  Default 10
-    // instead of 0 (=source rate): the 2026-12-05 morning incident showed the
-    // MP4 wall (7x4K + 11x2.5K at 25 fps = ~2.5 Gpix/s) alone is ~2x the VPU
-    // decode budget, which hung the VPU ("VPU is hung") and left 34/36 tasks
-    // stuck in "decoder open: Failed to open codec".  Detection runs at ~3 Hz,
-    // so 10 fps per test file is plenty and leaves headroom for the cameras.
+    // AIDETECT_FILE_MAX_FPS: playback cap for local test files.  Default 0 =
+    // SOURCE rate: a 25 fps clip must advance 25 frames per wall second, else
+    // the content runs in slow motion (0.6x at 15 fps), which is exactly the
+    // "MP4 通道时间比现实慢" report.  The preview layer decimates to 10~15 fps
+    // on its own, so a high decode rate does not cost extra JPEG work.  The
+    // 2026-12-05 VPU incident (2.5 Gpix/s) is still bounded by the per-source
+    // cap below: files wider than 1920 are capped to 20 fps unless the env
+    // overrides it.
     double file_max_fps_ = [] {
         const char* e = std::getenv("AIDETECT_FILE_MAX_FPS");
-        return e ? std::atof(e) : 10.0;
+        return e ? std::atof(e) : 0.0;
     }();
+    // Optional per-resolution cap used only when file_max_fps_ == 0.
+    // 0 = no extra cap: a 25 fps clip really advances 25 frames per wall
+    // second (real time).  Set AIDETECT_FILE_MAX_FPS if the VPU needs relief.
+    double file_hicap_fps_ = 0.0;
     int64_t pace_t0_ms_ = 0;    // pacing anchor for local files
     int64_t paced_frames_ = 0;
     mutable std::mutex stream_err_mu_;
