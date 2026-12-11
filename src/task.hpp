@@ -162,6 +162,13 @@ public:
             // Production minorId=4 (smoking/calling) also hangs off
             // majorId=1 (PeopleMethod), so it consumes person boxes.
             if (rt->spec->type == ModelType::YoloV5Crop) need_people = true;
+            // 2026-12-11 (iteration 101): 人员聚集 has NO model of its own in
+            // the reference (`"base": "people"`) - it clusters the base person
+            // boxes.  Without this the gather runtime was the only model on a
+            // gather-only task, nothing produced `persons`, and the channel
+            // showed neither person boxes nor cluster boxes (test channels,
+            // reported by the user).
+            if (rt->spec->name == "people_gather") need_people = true;
         }
         auto add_base = [&](const std::string& name) {
             bool has = false;
@@ -227,7 +234,7 @@ public:
                     n == "boat_life_jacket")
                     rt->config.keep_sec = 5.0f;
                 else if (n == "people_gather")
-                    rt->config.keep_sec = 3.0f;
+                    rt->config.keep_sec = 5.0f;  // reference default (5 s)
                 else
                     rt->config.keep_sec = 3.0f;
             }
@@ -819,9 +826,12 @@ private:
         }
     }
     static std::string display_label_for(const ModelRuntime& rt) {
+        // 2026-12-11 (iteration 101): only the behaviour crop model composes
+        // its label from the enabled behaviours.  ModelType::YoloV5 also covers
+        // people/people_gather, and matching on the type alone labelled the
+        // gather box "抽烟/打电话/玩手机" instead of "人员聚集".
         const bool behaviour =
             rt.spec && (rt.spec->type == ModelType::YoloV5Crop ||
-                         rt.spec->type == ModelType::YoloV5 ||
                          rt.spec->name == "behavior" ||
                          rt.spec->name == "smoking_call");
         if (behaviour) {
@@ -2251,6 +2261,13 @@ private:
                     return std::exp(t.data[std::max(0, ac)]) / (sum + 1e-9f);
                 };
                 float need = rt->config.attr_thresh > 0 ? rt->config.attr_thresh : rt->spec->attr_thresh;
+                // 2026-12-11 (iteration 101): the reference exposes the old
+                // 4-class helmet threshold as `conf_thresh` (未佩戴阈值, 0.80).
+                // Accept that key for this classifier only; vest keeps its own
+                // helmet_3cls_no_vest_threshold -> attr_thresh.
+                if (rt->spec->name == "helmet" && rt->config.attr_thresh <= 0 &&
+                    rt->config.conf > 0.05f)
+                    need = rt->config.conf;
                 // test/aibox-model-web parity: the threshold comes straight
                 // from the config (vest default 0.70, helmet default 0.80).
                 // The old 0.95/0.99 floors overrode the user/task value and

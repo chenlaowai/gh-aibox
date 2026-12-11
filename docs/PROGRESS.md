@@ -1,12 +1,54 @@
 <!-- pm:meta
-iteration: 100
+iteration: 101
 updated: 2026-12-11
 commit: -
 -->
 
 # 迭代台账
 
-### 迭代 100 — 2026-12-11 — 页面"过一会儿就卡死、刷新才恢复"：前端自愈看门狗（v1.4.49）
+### 迭代 101 — 2026-12-11 — 人员聚集"一个框都没有"根因：只加了聚集运行时、没加人形底座（v1.4.50）
+
+- **现象**：测试通道的「人员聚集」任务画面里**人形框和聚集框都没有**；aibox-model-web 同一个视频
+  能正常显示聚集人物；另外算法配置页里「人员聚集」的参数与参考不一致；「安全帽检测（旧 4 类）」
+  的参数也要复查。
+- **根因（代码）**：`build_models` 只在需要裁剪类算法（V3/boat/behavior）时才 `add_base("people")`。
+  「人员聚集」在参考实现里是 `"base": "people"` —— **它自己没有模型**，只对底座人形框做聚类；
+  我们的任务里却生成了一个 `people_gather` 运行时、又从不加底座（`need_people=false`），于是：
+  - 底座没人跑 → `persons` 为空 → 聚类无输入 → 一个聚集框都没有；
+  - 底座人形框也不存在 → 连蓝色人形框都没有。
+- **根因（标签）**：`display_label_for` 把 `ModelType::YoloV5` 一律当行为模型，用行为开关拼出
+  "抽烟/打电话/玩手机"，聚集框的标签因此是错的。
+- **根因（参数）**：`.NET` 的 `tb_algo_config`（算法配置页数据源）里 people_gather 是
+  `cluster_width_expand_ratio=1.2 / 聚集系数 / conf_thresh 0.3 / nms_thresh 0.7`；参考是
+  `cluster_people_threshold 3 / cluster_width_expand_ratio 2.5 / keep_sec 5 / repeat_sec 30`，
+  没有 conf/nms。测试任务的 valueConfig 也带着 ratio=1.2、keep_sec=3，聚集框明显偏小。
+  安全帽（旧 4 类）页面是 `helmet_3cls_no_helmet_threshold 0.7 + conf_thresh 0.3 + nms`，
+  参考是 `conf_thresh 0.80 未佩戴阈值 / nms 0.70 / exceed 1 / keep 5 / repeat 30 / crop_ratio 0.70`。
+- **改动**：
+  1. `task.hpp`：`need_people = true`（含 people_gather）→ 聚集任务自动挂上 people 底座；
+  2. `task.hpp`：`display_label_for` 只对 `YoloV5Crop`/behavior/smoking_call 拼行为标签，
+     聚集框恢复 `人员聚集`；
+  3. `task.hpp`：聚集 `keep_sec` 兜底 3s → **5s**（参考默认）；helmet 支持用 `conf_thresh`
+     作为未佩戴阈值（attr_thresh 未配置时）；
+  4. `server.hpp` `/algorithm/list`：people_gather 参数改为
+     `cluster_people_threshold(3) / cluster_width_expand_ratio(2.5) / keep_sec(5) / repeat_sec(30)`；
+     helmet 改为 `conf_thresh 0.8 未佩戴阈值 / nms 0.7 / exceed 1 / keep 5 / repeat 30 / crop_ratio 0.7`，
+     名称改「安全帽检测（旧 4 类）」；
+  5. `.NET` DB（备份 `data.db.bak_iter101`）：
+     - people_gather：ratio 1.2→**2.5**、名称/范围改正，新增 keep_sec 5 / repeat_sec 30，
+       删掉 conf_thresh/nms_thresh；14 个任务的 valueConfig 同步（ratio 2.5 / keep 5 / repeat 30）；
+     - helmet：`helmet_3cls_no_helmet_threshold→conf_thresh 0.8(未佩戴阈值)`、
+       `..._sec→keep_sec 5`、`..._alarm_sec→repeat_sec 30`，`nms 0.7 / exceed 1`，
+       新增 `crop_ratio 0.7`，删掉旧的 conf_thresh 0.3。
+- **验证**：
+  - 启动日志：9 个任务模型变成 `people_gather,people`，`people base conf=0.500000 deep=1`；
+  - 运行日志：`people_gather groups=1 boxes=1 min=3 ratio=2.500000` 持续输出；
+  - 视觉：测试_4（1280x720）红色「人员聚集」框套住 3 名工人 + 蓝色 1px 人形框；
+    参考 aibox-model-web 播**同一个文件**（`cmp_gather.mp4`）同帧只测到 2 人（阈值 3 未触发）——
+    同一帧检测数略差属模型差异，逻辑/参数已一致（ratio 2.5 / keep 5 / repeat 30 / 无 conf-nms）；
+  - `/task/list` 9/9 ok，gapMs 与片源帧率一致，无 ERROR/VPU 报错，loadavg≈5.8（deep 4 块推理）；
+  - 算法配置页数据（tb_algo_config）：people_gather 4 项、helmet 6 项，与参考 algorithms.py 同名同值。
+- **部署**：`docker stop -t 5` → `docker cp` → `docker start`（重启后从 .NET 重新拉取任务配置）。### 迭代 100 — 2026-12-11 — 页面"过一会儿就卡死、刷新才恢复"：前端自愈看门狗（v1.4.49）
 
 - **现象**：Web 实时预览跑一段时间后画面停住，刷新浏览器立刻恢复，过一阵又停；后台检测/告警一直正常。
 - **定位**：

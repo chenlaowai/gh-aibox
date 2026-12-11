@@ -606,17 +606,27 @@ inline Json algorithm_catalog() {
     // 人数监控（人头）has been removed (2026-12-01, parity with
     // test/aibox-model-web): the head bmodel, its postprocess and this catalog
     // entry are all gone.  Do not re-add.
+    // 2026-12-11 (iteration 101): parameter set aligned with the reference
+    // (test/aibox-model-web/algorithms.py).  人员聚集 has NO conf/nms of its
+    // own - it clusters the people base boxes - and the cluster geometry is
+    // controlled by cluster_width_expand_ratio (2.5) / cluster_people_threshold
+    // (3), with the usual keep/repeat timing.
     algs.push_back({{"code", "people_gather"}, {"name", "人员聚集"},
                     {"model", "people"}, {"target", "People"},
-                    {"params", Json::array({p("conf_thresh", "置信度", "float", 0.3, "人形检测置信度"),
-                                            p("nms_thresh", "NMS", "float", 0.7, "NMS 阈值"),
-                                            p("exceed_num", "聚集人数", "int", 3, "人数达到该值触发")})}});
-    algs.push_back({{"code", "helmet"}, {"name", "安全帽检测"},
+                    {"params", Json::array({p("cluster_people_threshold", "聚集人数阈值", "int", 3, "同一聚集组内至少几个人才输出聚集框"),
+                                            p("cluster_width_expand_ratio", "聚集框扩展比例", "float", 2.5, "每个人形框按“宽×该比例”扩成正方形候选区（x 居中、y 取人形框顶）"),
+                                            p("keep_sec", "持续确认", "float", 5.0, "聚集组连续存在多少秒后由蓝框变红框"),
+                                            p("repeat_sec", "上报间隔", "float", 30.0, "同一聚集组两次上报的最小间隔")})}});
+    // 安全帽检测（旧 4 类）: helmet.bmodel 224x224 4 头分类器, 顶部 70% 裁剪，
+    // 低于阈值再用整人框判一次取最大。
+    algs.push_back({{"code", "helmet"}, {"name", "安全帽检测（旧 4 类）"},
                     {"model", "helmet"}, {"target", "未戴安全帽"},
-                    {"params", Json::array({p("conf_thresh", "置信度", "float", 0.3, "人形基座置信度"),
-                                            p("nms_thresh", "NMS", "float", 0.7, "NMS 阈值"),
-                                            p("exceed_num", "触发人数", "int", 1, "未戴安全帽人数"),
-                                            p("attr_thresh", "告警阈值", "float", 0.8, "生产默认 0.8")})}});
+                    {"params", Json::array({p("conf_thresh", "未佩戴阈值", "float", 0.8, "out1 class0 未佩戴安全帽概率阈值（生产 0.8）"),
+                                            p("nms_thresh", "NMS 阈值", "float", 0.7, "NMS 阈值"),
+                                            p("exceed_num", "触发人数", "int", 1, "未戴安全帽人数达到该值才开始计时"),
+                                            p("keep_sec", "持续确认", "float", 5.0, "连续未戴多少秒后由蓝框变红框"),
+                                            p("repeat_sec", "上报间隔", "float", 30.0, "0 = 每个目标只报一次"),
+                                            p("crop_ratio", "裁剪比例", "float", 0.7, "从人形框顶部截取的高度比例；低于阈值再用整人框判一次取最大")})}});
     algs.push_back({{"code", "vest"}, {"name", "反光衣检测"},
                     {"model", "helmet"}, {"target", "未穿反光衣"},
                     {"params", Json::array({p("conf_thresh", "置信度", "float", 0.3, "人形基座置信度"),

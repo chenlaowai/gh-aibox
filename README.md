@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 100
+iteration: 101
 updated: 2026-12-11
 commit: -
 -->
@@ -9,6 +9,17 @@ commit: -
 一句话定位：把原先 Python 写的 BM1684X AI 检测服务端用 C++ 重写并 Docker 化；当前已是**可运行的 MVP+**：5 类模型、ISC、告警 5+5 视频、多实例调度、36 路压测、硬件加速合流、Docker/Compose 均已跑通；实时预览已按生产方案重构为**按需渲染 + 真内容 10fps + 1080p 只缩不放**。
 
 ## 当前状态
+
+- **2026-12-11 人员聚集对齐（六十三，v1.4.50）**：测试通道「人员聚集」一个框都没有的根因是
+  `build_models` **没给聚集任务挂人形底座**（参考里 people_gather 是 `"base":"people"`，自己没有
+  模型，只对底座人形框聚类）→ `persons` 为空 → 人形框和聚集框都没有。已让聚集任务自动加 people
+  底座，并修正聚集框标签（之前被行为标签拼成"抽烟/打电话/玩手机"）、`keep_sec` 兜底 3s→5s。
+  参数按参考完全对齐：算法配置页与 `/algorithm/list` 里 people_gather =
+  `cluster_people_threshold 3 / cluster_width_expand_ratio 2.5 / keep_sec 5 / repeat_sec 30`
+  （去掉 conf/nms），14 个任务 valueConfig 同步；「安全帽检测（旧 4 类）」改为
+  `conf_thresh 0.80 未佩戴阈值 / nms 0.70 / exceed 1 / keep 5 / repeat 30 / crop_ratio 0.70`
+  （DB `tb_algo_config` 备份 `data.db.bak_iter101`）。实测 9 个聚集任务全部出现蓝色人形框 +
+  红色「人员聚集」框（`groups=1 boxes=1 ratio=2.5`）。详见 PROGRESS 迭代 101。
 
 - **2026-12-11 前端自愈（六十二，v1.4.49）**：页面"跑一阵就卡死、刷新才恢复"是前端三条永久卡死
   路径：①半开连接（WiFi/休眠后 TCP 静默死，浏览器不报 close，永不重连）；②`createImageBitmap`

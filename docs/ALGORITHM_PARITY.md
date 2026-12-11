@@ -242,3 +242,15 @@ get_boxes_from_any_detection(...)
 | 合流墙 | 10fps 合成 | 同（10fps） |
 | 解码线程负担 | 预览编码在独立线程 | 同（预览 worker 线程；解码线程只做 1 次 VPP 缩放，track_ms 0~6ms） |
 | 帧积压 | 不排队，只留最新 | 同（服务端每会话 2 帧 drop-old；前端 2s 相对帧龄闸门 + 切通道重建连接） |
+## 10. 2026-12-11 迭代 101：人员聚集 / 安全帽（旧 4 类）参数对齐
+
+| 项 | aibox-model-web（参考） | C++（迭代 101 后） |
+|---|---|---|
+| 人员聚集模型 | 无自己的模型，`base: people`（人形底座） | 同（`need_people` 含 people_gather，自动挂底座） |
+| 人形底座 | people.bmodel 640×384，deep=2×2 分块（60%，20% 重叠），conf 0.5 | 同（deep/conf 来自任务 `enable_people_deep_mode` / `threshold_for_people`） |
+| 聚集候选区 | 宽×`cluster_width_expand_ratio`(2.5) 正方形，x 居中、y 取人形框顶 | 同 |
+| 聚类 | 与组内任一候选区严格相交并入第一个命中组 | 同 |
+| 输出 | 组内人数 ≥ `cluster_people_threshold`(3) 才输出一个框（并集），标签「人员聚集」 | 同（此前标签误为"抽烟/打电话/玩手机"） |
+| 持续确认/上报 | keep_sec 5 / repeat_sec 30（蓝框→红框） | 同（配置页与任务 valueConfig 均已改为 5/30） |
+| 配置页参数 | cluster_people_threshold / cluster_width_expand_ratio / keep_sec / repeat_sec | 同（此前是 1.2 聚集系数 + conf/nms） |
+| 安全帽（旧 4 类） | conf_thresh 0.80（未佩戴阈值）/ nms 0.70 / exceed 1 / keep 5 / repeat 30 / crop_ratio 0.70；顶部 70% 裁剪，低于阈值再用整人框取最大 | 同（DB 参数改名 conf_thresh/keep_sec/repeat_sec 并对齐值；crop_ratio 新增；C++ 在 attr_thresh 未配置时用 conf_thresh） |

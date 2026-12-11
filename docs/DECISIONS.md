@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 100
+iteration: 101
 updated: 2026-12-11
 commit: -
 -->
@@ -2013,3 +2013,19 @@ commit: -
   6. UI 显示"连接中断，正在重连…"。
 - 代价：通道确实无画面时会每 5s 重连一次（已用"本连接收到过帧"条件规避）。
 - 回滚：删掉看门狗与唤醒逻辑即可回到旧行为（会复现卡死）。
+### ADR-128 人员聚集没有自己的模型：必须挂 people 底座 + 参考参数集
+
+- 日期：2026-12-11（迭代 101，v1.4.50）
+- 背景：测试通道「人员聚集」人形框/聚集框都没有。参考实现（aibox-model-web）里
+  people_gather 是 `"base": "people"`：没有自己的 bmodel，只对底座人形框做聚类。
+  我们的 build_models 只在 V3/boat/behavior 时才 add_base("people")，聚集任务因此只有一个
+  从不执行的 people_gather 运行时，`persons` 为空。
+- 决定：
+  1. `people_gather` 也触发 `need_people`（自动加 people 底座，deep/conf 沿用任务配置）；
+  2. 聚集框标签固定「人员聚集」（display_label_for 不再把 YoloV5 当行为模型）；
+  3. 参数集对齐参考：cluster_people_threshold 3、cluster_width_expand_ratio 2.5、
+     keep_sec 5、repeat_sec 30，页面不再暴露 conf/nms；
+  4. 安全帽（旧 4 类）参数集对齐参考：conf_thresh 0.80（未佩戴阈值）、nms 0.70、
+     exceed 1、keep 5、repeat 30、crop_ratio 0.70；C++ 在 attr_thresh 未配置时接受 conf_thresh。
+- 代价：8 个聚集任务从"零推理"变成每轮 people deep（4 块）推理，loadavg 约 5.8（盒子可承受）。
+- 回滚：把 need_people 的 gather 分支去掉即回到"无框"状态。
