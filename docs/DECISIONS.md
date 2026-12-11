@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 102
+iteration: 103
 updated: 2026-12-11
 commit: -
 -->
@@ -2041,3 +2041,15 @@ commit: -
   3. 前端目录中该算法的参数 code 与 DB/参考保持同一套 key（conf_thresh/keep_sec/repeat_sec）。
 - 约定：以后改 `tb_algo_config` 的 code 时，必须同时检查 `inferAlgoCode()` 的特征与
   `constants/algoConfigCatalog.ts` 的 code，否则卡片会静默消失（不报错）。
+### ADR-130 算法卡片参数由前端目录决定，改参数必须同时改三处
+
+- 日期：2026-12-11（迭代 103，v1.4.52）
+- 背景：人员聚集卡片仍显示旧的五项参数，而 .NET `tb_algo_config` 已是参考的四项。
+  原因是编辑任务页的表单渲染与取值来自 `web/src/constants/algoConfigCatalog.ts`，
+  `.NET` 的算法配置行只用于「参数配置」页和任务默认值参考。
+- 决定：算法参数要对齐参考时，必须同时改：
+  1. `web/src/constants/algoConfigCatalog.ts`（卡片显示的 label/范围/默认值/code）；
+  2. `.NET` `tb_algo_config`（参数配置页与新建任务默认值）；
+  3. C++ `common.hpp` 的 parse（消费同一个 code）。
+  并检查 `AlgoConfigCards.inferAlgoCode()` 的参数 code 特征是否还被打破（ADR-129）。
+- 代价：老任务 valueConfig 里会残留旧 code，保存一次即被新目录覆盖；C++ 对未使用的 code 忽略。

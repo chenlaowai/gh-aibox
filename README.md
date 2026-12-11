@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 102
+iteration: 103
 updated: 2026-12-11
 commit: -
 -->
@@ -9,6 +9,15 @@ commit: -
 一句话定位：把原先 Python 写的 BM1684X AI 检测服务端用 C++ 重写并 Docker 化；当前已是**可运行的 MVP+**：5 类模型、ISC、告警 5+5 视频、多实例调度、36 路压测、硬件加速合流、Docker/Compose 均已跑通；实时预览已按生产方案重构为**按需渲染 + 真内容 10fps + 1080p 只缩不放**。
 
 ## 当前状态
+
+- **2026-12-11 人员聚集卡片参数（六十五，v1.4.52）**：编辑任务页的算法卡片参数来自前端常量
+  `constants/algoConfigCatalog.ts`（不是 .NET 的 tb_algo_config），迭代 101/102 只改了 DB 和说明
+  文字，所以卡片仍是旧的「置信度/NMS/触发人数 3/持续确认 3s/上报间隔 0」。现已改为参考的四项：
+  `聚集人数阈值 3（1..30 步1，人）`、`聚集框扩展比例 2.5（1..5 步0.1，倍）`、
+  `持续确认 5.0（0..30 步0.5，秒）`、`上报间隔 30（0..600 步5，秒）`，并删除 conf/nms/exceed。
+  真浏览器读 DOM 验证：卡片显示 3 / 2.50 / 5.00 / 30，与 aibox-model-web 一致。
+  **C++ 内部逻辑与参数此前已对齐**（cluster_width_expand_ratio / cluster_people_threshold /
+  keep_sec 5s 兜底，`groups=1 boxes=1 ratio=2.5`），本轮只补 Web 卡片。详见 PROGRESS 迭代 103。
 
 - **2026-12-11 编辑任务卡片（六十四，v1.4.51）**：「安全帽检测（旧 4 类）」从编辑任务页消失的原因是
   前端 `AlgoConfigCards.inferAlgoCode()` 用「DB 参数 code 特征」反推算法（.NET 下拉没有 code），

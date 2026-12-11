@@ -177,13 +177,19 @@ export const ALGO_CATALOG: AlgoCardDef[] = [
     minor: 224,
     note: '生产 PeopleMethod minor 224 · people.bmodel 640×384 · 人形聚类',
     desc: '用人形底座检测人；每个人形框按聚集框扩展比例扩成正方形候选区，候选区互相重叠的人归为一组；一组人数达到聚集人数阈值时，整组只画一个红色聚集框（不再把每个人形框都标成人员聚集）。',
+    // 2026-12-11 (iteration 103): the card is rendered from this catalog, not
+    // from the .NET rows, so it still showed 置信度/NMS/触发人数/持续确认 3s/
+    // 上报间隔 0 while the DB and the reference use the cluster parameter set.
+    // aibox-model-web exposes exactly these four keys for minor 224.
     params: [
-      num('conf_thresh', 'conf_thresh', '置信度', 0.05, 0.99, 0.01, 0.30, '',
-        '人形 objectness 阈值；盒子默认 0.3。'),
-      num('nms_thresh', 'nms_thresh', 'NMS 阈值', 0.10, 0.95, 0.01, 0.70),
-      num('exceed_num', 'exceed_num', '触发人数', 1, 30, 1, 3, '人'),
-      num('keep_sec', 'keep_sec', '持续确认', 0, 30, 0.5, 3.0, '秒'),
-      num('repeat_sec', 'repeat_sec', '上报间隔', 0, 600, 5, 0.0, '秒'),
+      num('cluster_people_threshold', 'cluster_people_threshold', '聚集人数阈值', 1, 30, 1, 3, '人',
+        '同一聚集组内至少几个人才输出聚集框。'),
+      num('cluster_width_expand_ratio', 'cluster_width_expand_ratio', '聚集框扩展比例', 1.0, 5.0, 0.1, 2.5, '倍',
+        '每个人形框按“宽×该比例”扩成正方形候选区（x 居中、y 取人形框顶）；候选区重叠即归为一组。'),
+      num('keep_sec', 'keep_sec', '持续确认', 0, 30, 0.5, 5.0, '秒',
+        '聚集组连续存在多少秒后由蓝框变红框。'),
+      num('repeat_sec', 'repeat_sec', '上报间隔', 0, 600, 5, 30.0, '秒',
+        '同一聚集组两次上报的最小间隔。'),
     ],
   },
   {

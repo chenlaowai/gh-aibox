@@ -1,12 +1,34 @@
 <!-- pm:meta
-iteration: 102
+iteration: 103
 updated: 2026-12-11
 commit: -
 -->
 
 # 迭代台账
 
-### 迭代 102 — 2026-12-11 — 「安全帽检测（旧 4 类）」从编辑任务页消失：前端按参数 code 反推算法失效（v1.4.51）
+### 迭代 103 — 2026-12-11 — 人员聚集卡片参数仍是旧五项：卡片参数来自前端目录而非 .NET（v1.4.52）
+
+- **现象**：编辑任务页「人员聚集」卡片仍是 `置信度 0.30 / NMS 0.70 / 触发人数 3 / 持续确认 3.00 /
+  上报间隔 0`，而 aibox-model-web 是 `聚集人数阈值 3 / 聚集框扩展比例 2.50 / 持续确认 5.00 / 上报间隔 30`。
+- **根因**：卡片参数的表单不是读 `.NET` 的 `tb_algo_config`（那里迭代 101 已改对，API 验证为
+  2.5/3/5/30），而是读前端常量 `web/src/constants/algoConfigCatalog.ts`。迭代 101/102 只改了
+  DB 和卡片说明文字，**没改前端目录里 people_gather 的 params**，所以页面仍是旧的五项、
+  默认值仍是 3s/0。
+- **内部对齐情况（回答"内部逻辑对齐了吧"）**：C++ 侧早已对齐 —— `common.hpp` 解析
+  `cluster_width_expand_ratio / cluster_people_threshold / keep_sec / repeat_sec`，
+  `task.hpp` 的 `_run_people_gather` 与参考逐步一致（正方形候选区、贪心聚类、并集框、
+  `keep_sec` 5s 兜底），实测 `groups=1 boxes=1 ratio=2.5`。**只差 Web 端这张卡片的参数定义**。
+- **改动**：`algoConfigCatalog.ts` 的 `people_gather` params 改为参考的四项：
+  `cluster_people_threshold(聚集人数阈值, 1..30, step1, 3, 人)`、
+  `cluster_width_expand_ratio(聚集框扩展比例, 1..5, step0.1, 2.5, 倍)`、
+  `keep_sec(持续确认, 0..30, step0.5, 5.0, 秒)`、
+  `repeat_sec(上报间隔, 0..600, step5, 30.0, 秒)`；删除 conf_thresh/nms_thresh/exceed_num。
+- **验证（真浏览器）**：打开 `/bi/task-management/edit`，读取「人员聚集」卡片 DOM：
+  `聚集人数阈值(人)=3 / 聚集框扩展比例(倍)=2.50 / 持续确认(秒)=5.00 / 上报间隔(秒)=30`，
+  与参考截图完全一致；安全帽（旧 4 类）卡片为 `0.80/0.70/1/5.00/30/0.70`。
+  保存时 `collect()` 会按新 code 生成 valueConfig（含人员底座字段），aidetect 直接消费。
+- **注意**：老任务的 valueConfig 里可能残留 conf_thresh/nms_thresh/exceed_num，保存一次即被
+  新目录覆盖；C++ 对聚集不使用这些键，无影响。页面需强刷（Ctrl+F5）。### 迭代 102 — 2026-12-11 — 「安全帽检测（旧 4 类）」从编辑任务页消失：前端按参数 code 反推算法失效（v1.4.51）
 
 - **现象**：编辑任务页的算法卡片里没有「安全帽检测（旧 4 类）」（其它 5 个都在）。
 - **根因**：`.NET` 的 `GetAlgoModeDropdown` 只返回 `{id,name,authorizationStatus}`，**没有 code**；
