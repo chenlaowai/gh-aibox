@@ -30,8 +30,9 @@ commit: -
 - **改动**（`task.hpp` + `server.hpp`）：
   1. 帧看门狗不再要求"网关 pid 非空"：网关缺失也按退避重启，并**从看门狗里直接重新拉起网关**
      去喂数据（日志 `gateway missing … started to unblock decoder`）；
-  2. 任务侧新增"自愈请求"：连续 3 分钟无帧（`stall_since_ms_`）→ 置
-     `self_restart_request_` 并打日志；
+  2. 任务侧新增"自愈请求"：**曾经出过帧**的通道连续 3 分钟无帧（`stall_since_ms_`）→ 置
+     `self_restart_request_` 并打日志（从没出过帧的死上游不触发，交给网关退避重连，
+     避免无谓重建/泄漏）；
   3. 管理器在 2s 巡检里处理该请求：`stop()+start()` 重建任务（与既有 supervisor 同路径，
      join 在 detached 线程里），全局 30s 一次、单任务按 **5/10/20/40/60 分钟**递增冷却，
      任务恢复健康（帧龄 <30s）即清零计数 —— 既保证卡死能自愈，又不会对真正掉线的上游

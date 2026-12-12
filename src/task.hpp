@@ -584,7 +584,11 @@ public:
                 // be parked inside Decoder::read()/the Decoder constructor (no
                 // udp socket is even bound then), and nothing inside the task can
                 // un-park it; only stop()+start() recovers the channel.
-                if (stalled || never) {
+                // Only a channel that HAS delivered frames and then parked can be
+                // recovered by a rebuild.  A task that never framed is a dead
+                // upstream (ISC 500 / camera offline): its gateway retry loop
+                // already backs off, and rebuilding it would only churn decoders.
+                if (stalled) {
                     const int64_t since = stall_since_ms_.load();
                     if (since == 0) stall_since_ms_ = now;
                     else if (now - since > 180000 && !self_restart_request_.load() &&
