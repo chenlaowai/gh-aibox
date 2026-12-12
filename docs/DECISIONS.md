@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 104
+iteration: 105
 updated: 2026-12-12
 commit: -
 -->
@@ -2063,3 +2063,11 @@ commit: -
   `apply_pending_config()` 都调用它；新增依赖规则只改这一处。
 - 约定：任何"算法需要底座/前置模型"的新规则，只允许写进 `models_need_people()`，
   不允许在两条路径里各写一份。
+### ADR-132 行为算法的参数只保留参考的 14 项（五类阈值 + 烟头尺寸 + NMS + 三时长 + 三开关）
+
+- 日期：2026-12-12（迭代 105，v1.4.54）
+- 背景：抽烟/打电话/玩手机卡片缺手部/嘴部阈值与烟头尺寸上限，却暴露了 behavior 分支不使用的
+  `conf_thresh`/`exceed_num`，三个类阈值默认值还是 0.50（参考 0.32/0.33/0.34/0.31/0.30）。
+- 决定：卡片与 `.NET` 配置统一为参考的 14 项；不再暴露 `conf_thresh`/`exceed_num`
+  （`postprocess_behavior` 只按各自类阈值过滤，二者对行为分支无效）。
+- 代价：老任务 valueConfig 里残留的 conf/exceed 保存一次即被覆盖，C++ 忽略。

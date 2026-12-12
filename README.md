@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 104
+iteration: 105
 updated: 2026-12-12
 commit: -
 -->
@@ -9,6 +9,15 @@ commit: -
 一句话定位：把原先 Python 写的 BM1684X AI 检测服务端用 C++ 重写并 Docker 化；当前已是**可运行的 MVP+**：5 类模型、ISC、告警 5+5 视频、多实例调度、36 路压测、硬件加速合流、Docker/Compose 均已跑通；实时预览已按生产方案重构为**按需渲染 + 真内容 10fps + 1080p 只缩不放**。
 
 ## 当前状态
+
+- **2026-12-12 抽烟打电话卡片（六十七，v1.4.54）**：算法内部逻辑本来就对齐（五类部件各自阈值
+  `people_phone/hand/mouth/call/ciga_threshold` + `cigarette_size_percent` + 逐类 NMS +
+  三个确认时长 + 三个开关），但编辑任务页卡片缺了「手部阈值 / 嘴部阈值 / 烟头尺寸上限」、
+  多了 behavior 分支根本不用的 `conf_thresh / exceed_num`，且三个类阈值默认值写成 0.50。
+  已按参考重排为 14 项（0.32/0.33/0.34/0.31/0.30、烟头尺寸 0.15、NMS 0.70、确认时长
+  1/10/10、上报间隔 0、三个开关），`.NET` `tb_algo_config` 同步补齐 `smoking_max_sec`/`repeat_sec`
+  并软删 conf/exceed（备份 `data.db.bak_iter105`）。真浏览器与 API 双向验证均为这 14 项。
+  详见 PROGRESS 迭代 105。
 
 - **2026-12-12 测试_1 无框（六十六，v1.4.53）**：现场 RTSP 里有人却一个框都没有，根因是**热更新路径**
   （`apply_pending_config`）复制了一份建模型逻辑、漏了迭代 101 给「人员聚集」加的 people 底座规则：
