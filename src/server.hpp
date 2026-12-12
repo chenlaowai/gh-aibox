@@ -1184,6 +1184,50 @@ public:
     void supervise_stalled_tasks(int64_t threshold_ms = 120000,
                                  int64_t backoff_ms = 600000) {
         const int64_t now = now_ms();
+        // 2026-12-12 (iteration 106): self-heal requests from the per-task frame
+        // watchdog.  When a task has been dark for 3 minutes the worker asks for
+        // a rebuild; a parked decode thread (blocked inside Decoder::read or the
+        // Decoder constructor - no udp socket is bound at that point) can only be
+        // recovered by stop()+start().  Rate limits: at most one rebuild per 30s
+        // globally and per-task escalating cooldowns (5/10/20/40/60 min) so a
+        // genuinely dead upstream cannot churn decoders.
+        {
+            std::string victim;
+            {
+                std::lock_guard<std::mutex> lk(m_);
+                for (auto& kv : tasks_) {
+                    if (!kv.second->take_self_restart_request()) continue;
+                    if (kv.second->lastFrameAgeMs() < 30000) {
+                        self_restart_fails_.erase(kv.first);
+                        continue;
+                    }
+                    auto fit = last_self_restart_task_ms_.find(kv.first);
+                    const int fails = self_restart_fails_.count(kv.first)
+                                          ? self_restart_fails_[kv.first]
+                                          : 0;
+                    const int64_t cd = std::min<int64_t>(
+                        3600000, 300000LL << std::min(fails, 3));
+                    if (fit != last_self_restart_task_ms_.end() &&
+                        now - fit->second < cd)
+                        continue;
+                    if (now - last_self_restart_ms_ < 30000) continue;
+                    victim = kv.first;
+                    last_self_restart_ms_ = now;
+                    last_self_restart_task_ms_[victim] = now;
+                    ++self_restart_fails_[victim];
+                    break;
+                }
+            }
+            if (!victim.empty()) {
+                log_warn("frame watchdog: rebuilding task " + victim +
+                         " (decode thread parked, no frames for 3 min)");
+                stop(victim);
+                auto resp = start(victim);
+                if (resp.value("status", "") != "ok")
+                    log_warn("frame watchdog rebuild failed: " + victim + " " +
+                             resp.value("msg", ""));
+            }
+        }
         std::pair<std::string, int64_t> worst;
         {
             std::lock_guard<std::mutex> lk(m_);
@@ -1404,6 +1448,9 @@ private:
     std::mutex probe_mu_;
     std::map<std::string, ProbeEntry> probe_cache_;
     std::map<std::string, int64_t> last_supervisor_restart_ms_;
+    int64_t last_self_restart_ms_ = 0;
+    std::map<std::string, int64_t> last_self_restart_task_ms_;
+    std::map<std::string, int> self_restart_fails_;
     // Consecutive fruitless stream-supervisor rebuilds per task (see
     // supervise_stalled_tasks): after 3, the task is left alone.
     std::map<std::string, int> supervisor_fails_;

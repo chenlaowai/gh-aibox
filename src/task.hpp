@@ -579,6 +579,31 @@ public:
                 // dead stream without destroying an imminent clip.
                 bool stalled = ever_frame_.load() && (now - last > 45000);
                 bool never = (!ever_frame_.load() && now - started_ms_ > 60000);
+                // 2026-12-12 (iteration 106): ask the manager to rebuild this
+                // task when it has been dark for a while.  The decode thread can
+                // be parked inside Decoder::read()/the Decoder constructor (no
+                // udp socket is even bound then), and nothing inside the task can
+                // un-park it; only stop()+start() recovers the channel.
+                if (stalled || never) {
+                    const int64_t since = stall_since_ms_.load();
+                    if (since == 0) stall_since_ms_ = now;
+                    else if (now - since > 180000 && !self_restart_request_.load() &&
+                             !self_restart_request_.exchange(true))
+                        log_warn(cfg_.task_id +
+                                 " dark for " + std::to_string((now - since) / 1000) +
+                                 "s and the decode thread is parked, requesting task rebuild");
+                } else {
+                    stall_since_ms_ = 0;
+                }
+                // 2026-12-12 (iteration 106): the watchdog below used to
+                // require a live gateway pid.  When the upstream refuses the
+                // RTSP session (the media server allows a limited number of
+                // concurrent sessions and the production box holds one) ffmpeg
+                // exits, stop_gateway() clears the pid, Decoder::read() keeps
+                // blocking forever and no later watchdog tick could start a new
+                // gateway -> the channel stayed frozen until the container was
+                // restarted.  Treat "gateway gone" as the restart trigger too.
+                const bool gateway_gone = use_gateway_ && gateway_pid_.empty();
                 // Escalating restart interval: a channel whose upstream is
                 // genuinely dead (ISC 500 / camera offline) used to restart its
                 // gateway every 60s forever.  Each restart re-opens a decoder and
@@ -588,23 +613,39 @@ public:
                 // single delivered frame resets it to 60s.
                 const int64_t stall_interval_ms =
                     std::min<int64_t>(600000, 60000LL << std::min(stall_restart_count_.load(), 3));
-                if ((stalled || never) && !gateway_pid_.empty() &&
+                if ((stalled || never) &&
                     now - last_stall_restart_ms_ > stall_interval_ms) {
+                    const std::string gw_state =
+                        gateway_pid_.empty() ? "gateway missing" : "restart gateway";
                     last_stall_restart_ms_ = now;
                     if (stall_restart_count_ < 60) ++stall_restart_count_;
                     log_warn(cfg_.task_id + (ever_frame_.load()
-                                                 ? " frame watchdog: no frame for 45s, restart gateway"
-                                                 : " frame watchdog: no first frame for 30s, restart gateway") +
+                                                 ? " frame watchdog: no frame for 45s, "
+                                                 : " frame watchdog: no first frame for 30s, ") +
+                             gw_state +
                              " (backoff " + std::to_string(stall_interval_ms / 1000) + "s)");
                     publish_status("视频流卡住，正在重连...");
                     // Keep the port reservation: the decoder is bound to the
                     // same udp:// URL and the reconnect path may reuse it.
                     stop_gateway(true);
-                    // Decoder::read() blocks on an empty UDP socket with no
-                    // timeout. Closing the gateway alone does not wake it;
-                    // send a few garbage TS packets to force recv() back so
-                    // the existing fail/reconnect path can run.
+                    // Decoder::read() blocks on an empty UDP socket and SAIL
+                    // ignores the udp:// timeout, so garbage packets rarely make
+                    // it return.  Only real MPEG-TS data unblocks it, therefore
+                    // bring the gateway back from here when it is gone instead of
+                    // waiting for a decode thread that is parked in read().
                     wake_decoder_udp();
+                    if (gateway_pid_.empty() && use_gateway_ && !stop_) {
+                        last_progress_ms_ = now;
+                        const bool isc_src =
+                            cfg_.channel_address.rfind("isc://", 0) == 0;
+                        bool ok = isc_src ? start_isc_gateway()
+                                          : start_gateway(cfg_.channel_address);
+                        log_info(cfg_.task_id + " frame watchdog: gateway " +
+                                 (ok ? "started to unblock decoder"
+                                     : "start failed (upstream refused?), will retry") +
+                                 " udp " + std::to_string(port_dec_) + "/" +
+                                 std::to_string(port_rec_));
+                    }
                 }
             }
         });
@@ -628,6 +669,9 @@ public:
         release_high_res();
     }
     void debug_trigger() { debug_alarm_ = true; }
+    // Manager hook: the frame watchdog asks for a whole-task rebuild when the
+    // decode thread is parked (see the stall tracking in start()).
+    bool take_self_restart_request() { return self_restart_request_.exchange(false); }
     // Wired by TaskManager right after construction: the merge canvas lives in
     // the Aggregator, which owns the 1920x1080 device buffer.
     void set_tile_frame_cb(TileFrameCallback cb) { tile_bm_cb_ = std::move(cb); }
@@ -6503,6 +6547,8 @@ private:
     // How long without a decoded frame before the channel is treated as really
     // down (status card).  See start()/status_thread_: 3 s painted cards over
     // healthy channels whenever the box was busy.
+    std::atomic<int64_t> stall_since_ms_{0};
+    std::atomic<bool> self_restart_request_{false};
     int64_t stream_stale_ms_ = [] {
         const char* e = std::getenv("AIDETECT_STREAM_STALE_MS");
         const long long v = e ? std::atoll(e) : 0;
