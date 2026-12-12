@@ -1,12 +1,35 @@
 <!-- pm:meta
-iteration: 103
-updated: 2026-12-11
+iteration: 104
+updated: 2026-12-12
 commit: -
 -->
 
 # 迭代台账
 
-### 迭代 103 — 2026-12-11 — 人员聚集卡片参数仍是旧五项：卡片参数来自前端目录而非 .NET（v1.4.52）
+### 迭代 104 — 2026-12-12 — 测试_1「完全检不出人」：热更新路径漏了 people 底座（v1.4.53）
+
+- **现象**：测试_1（现场 RTSP，凤凰咀-大门）画面里明明有 4~5 个人，却连一个蓝框都没有。
+- **定位（日志证据）**：
+  1. 12:38:33~41 底座是正常的：`base run spec=people deep=1 conf=0.5`、`base people deep=1 boxes=4 best=0.80`；
+  2. 12:38:42 出现 `hot config applied models=1`（用户在界面上保存了任务）→ 之后
+     `detect round models=1 base=0 all=0`，模型列表只剩 `people_gather`，人形底座 `people` 没了；
+  3. 也就是说：**任何一次任务保存（热更新）都会把聚集任务的 people 底座弄丢**，
+     而重启进程后（构造路径）又是好的——所以"重启就好、一保存就坏"。
+- **根因**：`apply_pending_config()`（热更新）复制了一份建模型逻辑，`need_people` 的判定
+  **漏了迭代 101 新增的 `people_gather` 规则**；构造路径有、热更新路径没有 → 两条路径漂移。
+- **改动**：把"哪些算法需要人形底座"收敛成一个共用函数
+  `Task::models_need_people()`（AttrClassifier / YoloV10Crop / BoatLifeJacket / YoloV5Crop /
+  `people_gather`），构造与热更新都调用它，杜绝再次漂移。
+- **验证**：
+  - 重启后 9/9 任务 `models people_gather,people`；
+  - 用 `/task/reload_config` 主动触发 测试_1 热更新：`hot config applied models=2`，
+    随后 `base run spec=people deep=1` 持续出现（修复前是 models=1、base=0）；
+  - 同期 测试_3（文件）`base people deep=1 boxes=9~17 best=0.84`，聚集框正常；
+  - 测试_1 当前时段画面本身已没人（13:05 抓帧为空白停车场），有人时日志给出
+    `base people deep=1 boxes=N best≈0.75~0.88`；
+  - 顺手把 测试_1 任务的 `enable_people_deep_mode` 置 1（与参考默认一致，1080p 远景小人更易检出），
+    DB 备份 `data.db.bak_iter104`。
+- **经验**：新增"某算法需要底座/依赖"的规则时，必须同时改构造与热更新两条路径（已收敛为共用函数）。### 迭代 103 — 2026-12-11 — 人员聚集卡片参数仍是旧五项：卡片参数来自前端目录而非 .NET（v1.4.52）
 
 - **现象**：编辑任务页「人员聚集」卡片仍是 `置信度 0.30 / NMS 0.70 / 触发人数 3 / 持续确认 3.00 /
   上报间隔 0`，而 aibox-model-web 是 `聚集人数阈值 3 / 聚集框扩展比例 2.50 / 持续确认 5.00 / 上报间隔 30`。

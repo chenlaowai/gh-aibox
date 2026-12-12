@@ -151,25 +151,11 @@ public:
         }
         // AttrClassifier needs the production people detector; the behaviour
         // crop model uses our Damo person detector as its base.
-        bool need_people = false;
-        for (auto& rt : models_) {
-            if (!rt->spec) continue;
-            if (rt->spec->type == ModelType::AttrClassifier) need_people = true;
-            // Production minor 195 hangs off majorId=1 (PeopleMethod), so V3
-            // consumes people boxes, exactly like the 4-class helmet model.
-            if (rt->spec->type == ModelType::YoloV10Crop) need_people = true;
-            if (rt->spec->type == ModelType::BoatLifeJacket) need_people = true;
-            // Production minorId=4 (smoking/calling) also hangs off
-            // majorId=1 (PeopleMethod), so it consumes person boxes.
-            if (rt->spec->type == ModelType::YoloV5Crop) need_people = true;
-            // 2026-12-11 (iteration 101): 人员聚集 has NO model of its own in
-            // the reference (`"base": "people"`) - it clusters the base person
-            // boxes.  Without this the gather runtime was the only model on a
-            // gather-only task, nothing produced `persons`, and the channel
-            // showed neither person boxes nor cluster boxes (test channels,
-            // reported by the user).
-            if (rt->spec->name == "people_gather") need_people = true;
-        }
+        // 2026-12-12: the rule set lives in models_need_people() so this
+        // constructor and the hot-config path can never drift apart again - the
+        // hot path was missing the people_gather rule, so saving a gather task
+        // dropped its base and the channel showed no boxes at all.
+        bool need_people = models_need_people(models_);
         auto add_base = [&](const std::string& name) {
             bool has = false;
             for (auto& rt : models_)
@@ -3739,6 +3725,22 @@ private:
             if (job.release) job.release();
         }
     }
+    // Which runtime set requires the production person detector as its base?
+    // Shared by the constructor and apply_pending_config(): an algorithm that
+    // consumes person boxes (crop classifiers) OR clusters them (人员聚集, which
+    // has no model of its own in the reference) needs it.
+    static bool models_need_people(
+        const std::vector<std::unique_ptr<ModelRuntime>>& ms) {
+        for (auto& rt : ms) {
+            if (!rt->spec) continue;
+            const auto t = rt->spec->type;
+            if (t == ModelType::AttrClassifier || t == ModelType::YoloV10Crop ||
+                t == ModelType::BoatLifeJacket || t == ModelType::YoloV5Crop)
+                return true;
+            if (rt->spec->name == "people_gather") return true;
+        }
+        return false;
+    }
     void apply_pending_config() {
         TaskConfig tc;
         {
@@ -3768,15 +3770,7 @@ private:
             person_grace_ms_ = std::max<int64_t>(600, max_alg_interval_ms_ * 3 / 2);
             fresh.push_back(std::move(rt));
         }
-        bool need_people = false;
-        for (auto& rt : fresh) {
-            if (!rt->spec) continue;
-            if (rt->spec->type == ModelType::AttrClassifier ||
-                rt->spec->type == ModelType::YoloV10Crop ||
-                rt->spec->type == ModelType::BoatLifeJacket ||
-                rt->spec->type == ModelType::YoloV5Crop)
-                need_people = true;
-        }
+        bool need_people = models_need_people(fresh);
         auto add_base = [&](const std::string& name) {
             for (auto& rt : fresh)
                 if (rt->spec && (rt->spec->name == name ||

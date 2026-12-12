@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 103
-updated: 2026-12-11
+iteration: 104
+updated: 2026-12-12
 commit: -
 -->
 
@@ -2053,3 +2053,13 @@ commit: -
   3. C++ `common.hpp` 的 parse（消费同一个 code）。
   并检查 `AlgoConfigCards.inferAlgoCode()` 的参数 code 特征是否还被打破（ADR-129）。
 - 代价：老任务 valueConfig 里会残留旧 code，保存一次即被新目录覆盖；C++ 对未使用的 code 忽略。
+### ADR-131 底座依赖规则只允许有一份：models_need_people()
+
+- 日期：2026-12-12（迭代 104，v1.4.53）
+- 背景：`apply_pending_config()`（热更新）复制了构造函数的建模型逻辑，`need_people` 判定漏了新加的
+  `people_gather` 规则：界面上保存任务后聚集任务的 people 底座被丢掉，画面一个框都没有；
+  重启进程又正常，极难排查。
+- 决定：把"哪些算法需要人形底座"收敛成唯一的 `Task::models_need_people()`，构造函数与
+  `apply_pending_config()` 都调用它；新增依赖规则只改这一处。
+- 约定：任何"算法需要底座/前置模型"的新规则，只允许写进 `models_need_people()`，
+  不允许在两条路径里各写一份。

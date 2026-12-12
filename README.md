@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 103
-updated: 2026-12-11
+iteration: 104
+updated: 2026-12-12
 commit: -
 -->
 
@@ -9,6 +9,14 @@ commit: -
 一句话定位：把原先 Python 写的 BM1684X AI 检测服务端用 C++ 重写并 Docker 化；当前已是**可运行的 MVP+**：5 类模型、ISC、告警 5+5 视频、多实例调度、36 路压测、硬件加速合流、Docker/Compose 均已跑通；实时预览已按生产方案重构为**按需渲染 + 真内容 10fps + 1080p 只缩不放**。
 
 ## 当前状态
+
+- **2026-12-12 测试_1 无框（六十六，v1.4.53）**：现场 RTSP 里有人却一个框都没有，根因是**热更新路径**
+  （`apply_pending_config`）复制了一份建模型逻辑、漏了迭代 101 给「人员聚集」加的 people 底座规则：
+  用户在界面上保存任务后 `hot config applied models=1`，模型只剩 `people_gather`，底座丢失；
+  重启进程（构造路径）又是好的，所以表现为"重启就好、一保存就坏"。已把「哪些算法需要底座」收敛成
+  共用函数 `Task::models_need_people()`，构造与热更新都调用它；`/task/reload_config` 实测热更新后
+  `models=2`、`base run spec=people deep=1` 持续正常。另把 测试_1 的 `enable_people_deep_mode`
+  置 1（参考默认，1080p 远景更稳）。详见 PROGRESS 迭代 104。
 
 - **2026-12-11 人员聚集卡片参数（六十五，v1.4.52）**：编辑任务页的算法卡片参数来自前端常量
   `constants/algoConfigCatalog.ts`（不是 .NET 的 tb_algo_config），迭代 101/102 只改了 DB 和说明
