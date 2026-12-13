@@ -405,6 +405,7 @@ private:
                 handle, 1080, 1920, FORMAT_BGR_PACKED, DATA_TYPE_EXT_1N_BYTE);
         }
         bool was_active = false;
+        bool blank_stale_once = false;
         int64_t last_compose = 0;
         // Compose triage (2026-12-01): "wait" is how long the loop waited for a
         // fresh tile, "compose" the copy/encode pass, "enc" the JPEG encode.
@@ -432,6 +433,13 @@ private:
                     // grid once even if all tiles are static.
                     was_active = true;
                     groups_[g].dirty = true;
+                    // Only THIS first frame may blank stale tiles (the grid from
+                    // when the viewer left must not be shown as if it were
+                    // live).  Applying the staleness test on every compose made
+                    // a channel whose tile render occasionally takes >2s (4K /
+                    // heavy) flicker between the black "任务未配置" placeholder
+                    // and its picture (2026-12-13).
+                    blank_stale_once = true;
                 }
                 groups_[g].cv.wait_for(lk, std::chrono::milliseconds(200),
                                        [&] { return stop_ || groups_[g].dirty; });
@@ -470,8 +478,9 @@ private:
                     // A live tile frozen for more than 2s (the viewer left and
                     // the task stopped rendering tiles) must not be shown as if
                     // it were current: paint the placeholder until it refreshes.
-                    if (!is_status[i] && tile_ms_snapshot[i] > 0 &&
-                        now_ms() - tile_ms_snapshot[i] > 2000) {
+                    if (blank_stale_once && !is_status[i] &&
+                        tile_ms_snapshot[i] > 0 &&
+                        now_ms() - tile_ms_snapshot[i] > 5000) {
                         bmcv.image_copy_to(placeholder_bm, canvas, x, y);
                         continue;
                     }
@@ -491,6 +500,7 @@ private:
                     }
                     seen_status[i] = st[i];
                 }
+                blank_stale_once = false;
                 // Device-to-device copy (~1-3 ms) so the ~100 ms JPEG encode
                 // runs OUTSIDE canvas_m; otherwise every tile copy waits a
                 // whole encode and the single-channel preview (same thread)
