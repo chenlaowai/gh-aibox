@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 106
+iteration: 107
 updated: 2026-12-13
 commit: -
 -->
@@ -2085,3 +2085,14 @@ commit: -
   4. 流监督器的单次重建保留，作为第二道兜底。
 - 代价：真掉线的通道每 5~60 分钟重建一次（dmabuf 约 +40/次，已在 watchdog 的 1000 上限内）。
 - 回滚：去掉 self_restart_request_ 的处理即回到"卡死需人工重启"。
+### ADR-134 ISC 取流要用原生主码流（transcode=0 + rtsp），不要沿用 Web 预览参数
+
+- 日期：2026-12-13（迭代 107，v1.4.57）
+- 背景：`.NET` 下发的 isc:// URL 带 `videotype=h264&transcode=1`（给浏览器播放的转码预览流），
+  ISC 平台据此返回 704×576 的转码流；生产盒子用主码流，是 3840×2160。生产/参考平台的实测：
+  `rtsp+transcode=0` → hevc 3840×2160；`rtmp+h264+transcode=1` → 704×576。
+- 决定：`IscResolver` 默认进入"原生码流模式"：忽略 URL 里的 `videotype`、强制 `transcode=0`、
+  协议用 `rtsp`（本机到 1935 无路由）；`AIDETECT_ISC_NATIVE=0` 可整体关闭，
+  `AIDETECT_ISC_NATIVE_PROTOCOL` 可改协议。
+- 代价：4K 原生流解码量大幅上升（测试_3：0.4MP→8.3MP），已确认盒子余量足够；
+  单路如过大可关原生模式或换子码流。

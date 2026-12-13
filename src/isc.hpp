@@ -70,6 +70,25 @@ public:
             if (force_proto && *force_proto) proto = force_proto;
         }
         if (proto != "rtsp" && proto != "rtmp") proto = "rtsp";
+        // 2026-12-13 (iteration 107): the .NET task URL carries the *preview*
+        // parameters the Web player needs (protocol=rtmp&videotype=h264&
+        // transcode=1).  Those make the ISC platform hand back its TRANSCODED
+        // stream, and the transcode preset is only 704x576 - the AI pipeline
+        // then analyses a CIF picture while the production box sees the real
+        // 3840x2160 HEVC main stream.  For detection we want the native stream:
+        // drop videotype, ask transcode=0 and use RTSP (this box has no RTMP
+        // route to 10.10.69.250:1935; the rtmp resolve succeeds but the stream
+        // never opens).  Verified with the platform API:
+        //   rtmp+h264+transcode=1 -> 704x576 ; rtsp+transcode=0 -> hevc 3840x2160
+        const char* native_env = std::getenv("AIDETECT_ISC_NATIVE");
+        const bool isc_native = !(native_env && *native_env && std::atoi(native_env) == 0);
+        if (isc_native) {
+            u.videotype.clear();
+            u.transcode = 0;
+            const char* np = std::getenv("AIDETECT_ISC_NATIVE_PROTOCOL");
+            proto = (np && *np) ? np : "rtsp";
+            if (proto != "rtsp" && proto != "rtmp") proto = "rtsp";
+        }
         const char* rtmp_proxy = std::getenv("AIDETECT_ISC_RTMP_PROXY");
         const bool have_rtmp_proxy = rtmp_proxy && *rtmp_proxy;
         const char* allow_direct_rtmp = std::getenv("AIDETECT_ISC_ALLOW_DIRECT_RTMP");
