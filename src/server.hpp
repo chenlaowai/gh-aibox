@@ -1433,12 +1433,37 @@ private:
         std::string url = cfg_.report_base + "/aibox/api/ai/ReportAlarmEvent";
         std::map<std::string, std::string> headers{
             {"Authorization", "Bearer " + jwt_.create("admin")}};
-        auto r = HttpClient::post(url, report.dump(), headers, 5000);
+        const std::string body = report.dump();
+        const std::string video = report.value("video", "");
+        auto r = HttpClient::post(url, body, headers, 5000);
         if (r.status >= 200 && r.status < 300) {
-            log_info("alarm reported: " + task_id);
-        } else {
-            log_error("alarm report failed: status=" + std::to_string(r.status) + " body=" + r.body);
+            log_info("alarm reported: " + task_id + " video=" +
+                     (video.empty() ? std::string("NO") : std::string("yes")));
+            return;
         }
+        log_warn("alarm report failed: status=" + std::to_string(r.status) +
+                 " body=" + r.body.substr(0, 160) + " video=" +
+                 (video.empty() ? std::string("NO") : std::string("yes")));
+        // 2026-12-14 (iteration 109): the .NET occasionally answers 500 for a
+        // perfectly valid report (SQLite write contention while its reporting
+        // worker is busy).  The alarm row then loses its video path - the user
+        // saw "recent alarms have no alarm video".  Retry in the background so
+        // the alarm thread (inference) never blocks on HTTP.
+        std::thread([url, headers, body, task_id, video]() {
+            for (int attempt = 2; attempt <= 4; ++attempt) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(800 * attempt));
+                auto rr = HttpClient::post(url, body, headers, 5000);
+                if (rr.status >= 200 && rr.status < 300) {
+                    log_info("alarm reported after retry " + std::to_string(attempt) +
+                             ": " + task_id + " video=" +
+                             (video.empty() ? std::string("NO") : std::string("yes")));
+                    return;
+                }
+                log_warn("alarm report retry " + std::to_string(attempt) +
+                         " failed: status=" + std::to_string(rr.status));
+            }
+            log_error("alarm report gave up after 4 attempts: " + task_id);
+        }).detach();
     }
 
     AppConfig cfg_;

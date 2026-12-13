@@ -6336,6 +6336,10 @@ private:
         if (ok) {
             ensure_browser_mp4(pending_.final_path);
             pending_.report["video"] = pending_.final_path;
+            std::error_code sec;
+            log_info(cfg_.task_id + " alarm clip ready " + pending_.final_path +
+                     " bytes=" + std::to_string(std::filesystem::file_size(
+                                   pending_.final_path, sec)));
         }
         if (alarm_cb_) alarm_cb_(cfg_.task_id, pending_.report);
         pending_ = PendingVideo{};
