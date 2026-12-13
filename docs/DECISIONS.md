@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 109
+iteration: 110
 updated: 2026-12-14
 commit: -
 -->
@@ -2116,3 +2116,11 @@ commit: -
   2. 上报日志带 `video=yes|NO`，`finalize_video` 打印 `alarm clip ready path bytes`，便于对齐排查；
   3. 失败路径保留（否则该告警完全不上报），但会记录 WARN 并带 video 状态。
 - 代价：极端情况下同一告警可能被上报两次（重试成功后旧记录已存在），由 .NET 去重/覆盖。
+### ADR-137 ISC 默认不跨 streamType 回退（清晰度优先）
+
+- 日期：2026-12-14（迭代 110，v1.4.60）
+- 背景：`start_isc_gateway` 原先在配置码流打不开时自动切到另一路 streamType，测试_3 因此一会儿
+  4K（卡顿）一会儿 704×576（流畅），清晰度忽高忽低；用户明确选择"清晰优先"。
+- 决定：候选序列只含"配置协议/配置码流 + 另一协议的同码流"；跨 streamType 回退默认关闭，
+  `AIDETECT_ISC_STREAM_FALLBACK=1` 可恢复。
+- 代价：4K 源缺参数集时通道会黑屏重连（看门狗每 45~60s 重试），不会自动降清晰度。

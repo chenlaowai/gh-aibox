@@ -5953,8 +5953,17 @@ private:
         cands.clear();
         add(base_proto, base_st);
         add(base_proto == "rtsp" ? "rtmp" : "rtsp", base_st);
-        add(base_proto, base_st == 0 ? 1 : 0);
-        add(base_proto == "rtsp" ? "rtmp" : "rtsp", base_st == 0 ? 1 : 0);
+        // 2026-12-14 (iteration 110): 清晰度优先时固定用配置的那一路码流。
+        // 以前这里还会回退到另一路 streamType：测试_3 的 4K HEVC 偶尔缺参数集
+        // 打不开，就静默退到 streamType=1 的 704x576，于是同一路一会儿 4K
+        // （卡顿）一会儿 704x576（流畅），清晰度忽高忽低。默认不再跨码流回退；
+        // 需要旧行为时设 AIDETECT_ISC_STREAM_FALLBACK=1。
+        const char* fb_env = std::getenv("AIDETECT_ISC_STREAM_FALLBACK");
+        const bool allow_stream_fallback = fb_env && *fb_env && std::atoi(fb_env) != 0;
+        if (allow_stream_fallback) {
+            add(base_proto, base_st == 0 ? 1 : 0);
+            add(base_proto == "rtsp" ? "rtmp" : "rtsp", base_st == 0 ? 1 : 0);
+        }
         if (isc_rot_ > 0 && !cands.empty()) {
             // A streamType whose codec this decoder cannot open would otherwise
             // be retried forever: rotate so the next attempt starts elsewhere.
