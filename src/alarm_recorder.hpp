@@ -248,10 +248,14 @@ private:
             res.error = "no packet in window";
             return false;
         }
-        if (ring_[first].wall_ms < start_ms - 3000) {
-            // Keyframe is very old; prefer a closer packet for duration sanity.
+        // 2026-12-14: never trade the keyframe for a shorter clip.  Starting on a
+        // mid-GOP packet produced clips the HEVC decoder cannot open ("could not
+        // find ref with POC") and the browser-unplayable MP4 was reported as an
+        // alarm video with 0:00 duration (测试_3, 4K HEVC).  A GOP longer than the
+        // requested pre-roll is fine; production clips are also GOP-aligned.
+        if (!ring_[first].key) {
             for (size_t i = 0; i < ring_.size(); ++i) {
-                if (ring_[i].wall_ms >= start_ms) {
+                if (ring_[i].wall_ms >= start_ms && ring_[i].key) {
                     first = static_cast<int>(i);
                     break;
                 }

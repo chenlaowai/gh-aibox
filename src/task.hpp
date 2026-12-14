@@ -3540,6 +3540,13 @@ private:
                         log_info(cfg_.task_id + " alarm gate open model=" +
                                  rt.spec->name + " gap_ms=" +
                                  std::to_string(report_gap));
+                        // 2026-12-14: the confirmed/pending flags used to be
+                        // assigned AFTER this call, so the just-confirmed target
+                        // was still pending in the alarm picture and every alarm
+                        // image drew a BLUE box instead of the red one (user
+                        // report: "告警图片怎么都变成蓝色了").
+                        d.confirmed = true;
+                        d.pending = false;
                         if (!file_source_) save_alarm(rt, dets, count, frame, bmcv);
                     }
                 }
@@ -3980,6 +3987,10 @@ private:
                 d.y2 = frame.height() * 0.75f;
                 d.score = 0.90f;
                 d.target = true;
+                // Draw it as a CONFIRMED target so the debug alarm image matches
+                // what a real alarm produces (red box + class label).
+                d.confirmed = true;
+                d.pending = false;
                 d.class_id = 1;
                 if (!models_[0]->spec->class_names.empty())
                     d.label = models_[0]->spec->class_names.back();
