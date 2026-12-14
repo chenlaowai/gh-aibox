@@ -4851,7 +4851,13 @@ private:
         // first one alone is 8.3 MP) and starved decoding, which is what made
         // 测试_3 stall for seconds and then replay in a burst.  Go straight to
         // the tile size when it is an integral divisor of the source.
-        if (want_tile && !want_single && tile_w_ > 0 && tile_h_ > 0 &&
+        // Use the *demand* (is a single viewer connected at all), not this
+        // tick's due flag: when the single render was not due on this tick the
+        // hand-off was shrunk to the tile size and the single JPEG could only be
+        // 640x360 afterwards (render never upscales) - measured on 测试_3 / 14K /
+        // 25K while the merge wall was also open.
+        const bool single_demand = want_single_ ? want_single_() : false;
+        if (want_tile && !single_demand && tile_w_ > 0 && tile_h_ > 0 &&
             frame.width() % tile_w_ == 0 && frame.height() % tile_h_ == 0 &&
             (frame.width() != tile_w_ || frame.height() != tile_h_)) {
             pvsz = Size2{tile_w_, tile_h_};
