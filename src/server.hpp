@@ -65,7 +65,12 @@ public:
         {
             std::lock_guard<std::mutex> lk(q_m_);
             if (stopped_) return;
-            if (q_.size() >= 2) q_.pop_front();
+            // 2026-12-14 (iteration 114): keep only the NEWEST frame.  Holding
+            // two made a slow client/sender deliver them back-to-back (measured
+            // 43 ms gaps between two frames while the rest sat at 100 ms), which
+            // reads as "stutter then fast-forward".  Dropping the older frame is
+            // always correct for a live preview.
+            while (!q_.empty()) q_.pop_front();
             q_.push_back(packet);
         }
         cv_.notify_one();

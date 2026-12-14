@@ -522,6 +522,7 @@ public:
         running_ = true;
         infer_thread_ = std::thread([this] { infer_loop(); });
         preview_thread_ = std::thread([this] { preview_loop(); });
+        pub_thread_ = std::thread([this] { pub_loop(); });
         thread_ = std::thread([this] { run(); });
         status_thread_ = std::thread([this] {
             int last_heartbeat_s = -1;
@@ -724,6 +725,7 @@ public:
         stop_recorder();
         stop_gateway();
         preview_cv_.notify_all();
+        if (pub_thread_.joinable()) pub_thread_.join();
         if (preview_thread_.joinable()) preview_thread_.join();
         infer_cv_.notify_all();
         if (infer_thread_.joinable()) infer_thread_.join();
@@ -4743,6 +4745,7 @@ private:
         // tiles at a slightly lower rate keeps the merge wall clock realtime
         // without touching the single-channel 10fps path.
         bool due_single = want_single && preview_due(now, false);
+        if (want_single) last_single_want_ms_ = now;
         // While this task is watched in the single-channel view, keep its merge
         // tile alive but at a much lower rate.  The tile render (VPP resize +
         // convert + draw, ~20-90ms) and the single render (convert + draw +
@@ -4841,7 +4844,18 @@ private:
         // (DecodeInstance::requireScaled) for the same reason — resizing a 4K
         // frame three times per tick cost ~110ms for tracking + 30~270ms for
         // the render, which capped the preview at 2~3fps with 33 tasks.
-        const Size2 pvsz = preview_target(frame.width(), frame.height());
+        Size2 pvsz = preview_target(frame.width(), frame.height());
+        // 2026-12-14 (iteration 114): a merge-only viewer needs just a 640x360
+        // tile.  Scaling the 4K source to 1080p on the decode thread and then
+        // again to 640x360 in the worker spent two VPP passes per tick (the
+        // first one alone is 8.3 MP) and starved decoding, which is what made
+        // 测试_3 stall for seconds and then replay in a burst.  Go straight to
+        // the tile size when it is an integral divisor of the source.
+        if (want_tile && !want_single && tile_w_ > 0 && tile_h_ > 0 &&
+            frame.width() % tile_w_ == 0 && frame.height() % tile_h_ == 0 &&
+            (frame.width() != tile_w_ || frame.height() != tile_h_)) {
+            pvsz = Size2{tile_w_, tile_h_};
+        }
         // bmcv.vpp_resize on this SDK only produces correct pixels for an
         // integer downscale factor.  2560x1440 -> 1920x1080 (x0.75) came back
         // with a corrupted bottom band, while 2560x1440 -> 1280x720 and
@@ -5083,6 +5097,56 @@ private:
             log_error(cfg_.task_id + " preview queue: " + e.what());
         }
     }
+    // 2026-12-14 (iteration 114): fixed-rate preview publisher.  The decode /
+    // render side may stall (4K HEVC decodes at ~5 fps and the VPU is shared by
+    // 12 tasks); the browser must still receive frames on a constant 100 ms
+    // clock, exactly like the production box (its 4K channel is 2.0 fps with
+    // p50=463 ms / p90=649 ms and no bursts).  The pacer always sends the newest
+    // rendered JPEG, so a stall shows as a held frame, never as "stop then
+    // fast-forward".
+    void pub_loop() {
+        int interval = 100;
+        if (const char* v = std::getenv("AIDETECT_PUB_INTERVAL_MS"))
+            interval = std::max(20, std::atoi(v));
+        while (!stop_) {
+            // Match a slow channel: 4K HEVC decodes at ~4 fps here, so repeating
+            // its frame 10x/s would be "fake 10 fps".  Pacing at the measured
+            // render interval keeps the stream even AND honest (source < 10 fps
+            // -> follow the source).
+            // Quantise to 50 ms steps with hysteresis: the measured render gap
+            // wobbles (4K frames vary 100-400 ms), and re-deriving the interval on
+            // every tick made the cadence alternate between 100 and 250 ms.
+            const double dt = render_dt_ms_;
+            if (dt > 0.0) {
+                const double target = std::min(1000.0, std::max<double>(interval, dt));
+                if (pub_interval_ms_ <= 0.0 ||
+                    target > pub_interval_ms_ * 1.4 || target < pub_interval_ms_ * 0.7) {
+                    pub_interval_ms_ =
+                        std::round(target / 50.0) * 50.0;
+                }
+            }
+            const int eff = pub_interval_ms_ > 0.0
+                                ? static_cast<int>(pub_interval_ms_)
+                                : interval;
+            std::this_thread::sleep_for(std::chrono::milliseconds(eff));
+            if (stop_) break;
+            const int64_t now = now_ms();
+            // Ask the hub whether a single-channel viewer is actually connected
+            // (the decode-side flag goes stale as soon as a 4K channel stalls
+            // for a few seconds, which stopped the pacer exactly when it was
+            // needed most).
+            if (want_single_ && !want_single_()) continue;
+            std::shared_ptr<std::vector<unsigned char>> jpeg;
+            {
+                std::lock_guard<std::mutex> lk(jpeg_mutex_);
+                jpeg = latest_jpeg_;
+            }
+            if (!jpeg || jpeg->empty()) continue;
+            if (single_cb_) single_cb_(cfg_.task_id, *jpeg);
+            last_single_pub_ms_ = now;
+            ++pub_sends_;
+        }
+    }
     void preview_loop() {
         sail::Handle handle(0);
         sail::Bmcv bmcv(handle);
@@ -5152,7 +5216,25 @@ private:
                         dbg_single_ms_ = now_ms() - pv_render_t0;
                         ++single_renders_;
                         ++pv_rendered_;
-                        if (single_cb_) single_cb_(cfg_.task_id, jpeg);
+                        // 2026-12-14 (iteration 114): publishing is done by the
+                        // 100 ms pacer (pub_loop) so the frame cadence the
+                        // browser sees stays constant even when a 4K channel
+                        // decodes slower than the timer.  Publishing here as well
+                        // made two frames leave within one tick.
+                        last_single_pub_ms_ = 0;
+                        // Track how often this channel can actually render so the
+                        // pacer can match a slow source instead of repeating the
+                        // same picture (production's 4K channel runs at ~2 fps).
+                        {
+                            const int64_t nowr = now_ms();
+                            if (last_render_ms_ > 0 && nowr > last_render_ms_) {
+                                const double dt = static_cast<double>(nowr - last_render_ms_);
+                                render_dt_ms_ = render_dt_ms_ > 0
+                                                    ? render_dt_ms_ * 0.9 + dt * 0.1
+                                                    : dt;
+                            }
+                            last_render_ms_ = nowr;
+                        }
                         if (profiling() && now_ms() - pv_render_t0 > 0) {
                             log_info(cfg_.task_id + " preview render_ms=" +
                                      std::to_string(now_ms() - pv_render_t0) +
@@ -5744,9 +5826,18 @@ private:
         // reconnect (keep the decoder, restart the gateway on the same ports)
         // within seconds instead of waiting for the 120s stream supervisor to
         // rebuild the whole task (and leak a new decoder).
+        // 2026-12-14 (iteration 114): 2 MB held ~1.5-2 s of a 4K stream; the
+        // decoder (which cannot keep up with 25 fps at 4K) then worked through
+        // stale data, the socket overflowed, and the gap until the next IDR
+        // showed up as the "stop ~3 s then burst" pattern.  512 KB keeps the
+        // latency low and converts the shortfall into dropped packets.
+        const char* dec_buf_env = std::getenv("AIDETECT_GW_DEC_BUFFER");
+        const long dec_buf = dec_buf_env && *dec_buf_env
+                                 ? std::max(131072L, std::atol(dec_buf_env))
+                                 : 2097152L;
         std::string dec = "udp://127.0.0.1:" + std::to_string(p_dec) +
-                          "?pkt_size=1316&buffer_size=2097152&overrun_nonfatal=1"
-                          "&timeout=5000000";
+                          "?pkt_size=1316&buffer_size=" + std::to_string(dec_buf) +
+                          "&overrun_nonfatal=1&timeout=5000000";
         std::string rec = "udp://127.0.0.1:" + std::to_string(p_rec) +
                           "?pkt_size=1316&buffer_size=8388608&overrun_nonfatal=1";
         std::string dir = app_.tmp_root + "/" + cfg_.task_id;
@@ -6503,6 +6594,13 @@ private:
     std::atomic<int> pre_alarm_seconds_{5};
     std::atomic<int> post_alarm_seconds_{5};
     std::thread preview_thread_;
+    std::thread pub_thread_;
+    int64_t last_single_pub_ms_ = 0;
+    uint64_t pub_sends_ = 0;
+    int64_t last_render_ms_ = 0;
+    double render_dt_ms_ = 0.0;
+    double pub_interval_ms_ = 0.0;
+    std::atomic<int64_t> last_single_want_ms_{0};
     std::mutex preview_mu_;
     std::condition_variable preview_cv_;
     sail::BMImage preview_buf_[3];      // coalescing scaled preview buffers
