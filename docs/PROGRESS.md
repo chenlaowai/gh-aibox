@@ -1,12 +1,34 @@
 <!-- pm:meta
-iteration: 110
+iteration: 111
 updated: 2026-12-14
 commit: -
 -->
 
 # 迭代台账
 
-### 迭代 110 — 2026-12-14 — 测试_3 固定 4K（清晰优先，不再自动降清晰度）（v1.4.60）
+### 迭代 111 — 2026-12-14 — 告警视频只在一个通道有 / 单路与合流锁定 10fps（v1.4.61）
+
+- **告警视频只有"数智技术中心_第二排"有**：
+  - 该通道是普通 H.264 RTSP 相机，包头 ring 出片后直接上报，秒级完成；
+  - 其它通道是 **HEVC**（测试_1 1080p HEVC、测试_3 4K HEVC）：`ensure_browser_mp4` 要把 HEVC
+    片源**软件解码 + 硬件 H.264 编码**转码成浏览器可播的 MP4，10s 片段要 **~20 秒**；
+  - 关键 bug：`finalize_video` 第二次被调用时 tmp 文件已被移到最终路径，代码只看 tmp，于是
+    `dump file missing` → 用 `video=""` 上报，而视频其实就在最终路径上（08:38 测试_1 的实例）。
+  - 修复：① tmp 缺失但**最终路径已有 >1KB 的视频**时视为成功（记 `alarm clip already at`）；
+    ② 增加 `alarm clip rc=… ring=on/off multi= nodump=` 与 `finalize: tmp=… size=… final=…` 诊断；
+    ③ 上报失败后台重试（迭代 109 已有）。
+  - 验证（debug 触发）：安全帽检测 `clip rc=0 … size=3133218` → `video=yes`；测试_1
+    `size=1214912` → 转码 21s → `bytes=394950` → `video=yes`。
+- **单路 / 合流 10fps**：
+  - 单路：`preview_interval_ms_` 66ms(15fps) → **85ms 目标 ≈ 10fps**；合流瓦片 `tile_interval_ms_`
+    120ms(8.3) → **100ms(10fps)**；去掉"单路同时在看的瓦片降到 400ms"的折中，新增
+    `AIDETECT_TILE_INTERVAL_MS`；
+  - 调度器由 token bucket 改为**截止时间槽**（每 100ms 一个槽，允许 5ms 提前），源低于 10fps 时
+    不补帧、跟着源帧率；
+  - 实测：合流 `fps=10.0`；单路 测试_1 `9.5`、安全帽检测 `8.7~9.6`（单路渲染 ~27ms/帧，
+    约 5~14% 的到期帧在 worker 内被合并/放弃，故目标槽取 85ms 补偿）。
+- **生产盒子对照（本轮未完成）**：仅做了只读检查（`/data/app`、`alarm.db` 的
+  `table_alarm_row`），未取到其预览帧率实现；反编译核对留待下一轮。### 迭代 110 — 2026-12-14 — 测试_3 固定 4K（清晰优先，不再自动降清晰度）（v1.4.60）
 
 - **决定**（用户选定"B. 固定 4K"）：测试_3 只用配置的 `streamType=0`（4K HEVC 25fps），
   **不再回退到 `streamType=1`（704×576）**；需要旧行为时设 `AIDETECT_ISC_STREAM_FALLBACK=1`。

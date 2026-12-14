@@ -306,6 +306,8 @@ public:
         if (const char* ph = std::getenv("AIDETECT_PREVIEW_HEIGHT")) preview_h_ = std::max(180, std::atoi(ph));
         if (const char* pi = std::getenv("AIDETECT_PREVIEW_INTERVAL_MS"))
             preview_interval_ms_ = std::max(50, std::atoi(pi));
+        if (const char* ti = std::getenv("AIDETECT_TILE_INTERVAL_MS"))
+            tile_interval_ms_ = std::max<int64_t>(50, std::atoi(ti));
         // Inference demand controls.  Production never runs every algorithm on
         // every frame of every task; it skips algorithms when the pipeline is
         // behind.  These knobs give the same bounded demand so 15+ tasks can
@@ -4086,32 +4088,26 @@ private:
     // keeps the average at exactly 10fps while always emitting fresh frames.
     // Merge tiles use a second bucket at `tile_interval_ms_`.
     bool preview_due(int64_t now, bool tile, int64_t interval_override = 0) {
-        int64_t& last = tile ? tile_last_token_ms_ : last_token_ms_;
-        double& tokens = tile ? tile_tokens_ : tokens_;
+        // 2026-12-14 (iteration 111): deadline scheduler instead of a token
+        // bucket.  The bucket quantised to decoded-frame arrivals and measured
+        // 8.8-8.9 fps for a 100 ms (=10 fps) target; a deadline slots each
+        // render on a fixed grid, so a >=10 fps source renders at exactly
+        // 10 fps and a slower source is still followed frame by frame (no
+        // frame is invented; a late deadline simply fires on the next frame).
+        int64_t& next = tile ? tile_next_due_ms_ : next_due_ms_;
         int64_t interval = interval_override > 0
                                ? interval_override
                                : (tile ? tile_interval_ms_ : preview_interval_ms_);
-        double target_fps = 1000.0 / static_cast<double>(std::max<int64_t>(1, interval));
-        // Burst tolerance: a smooth 25fps source never needs more than 1 token,
-        // but an RTSP camera delivers ~10 frames in one burst and then pauses.
-        // With a cap of 2 the channel rendered at most twice per burst (~4-6fps
-        // measured on 安全帽检测) even though the worker only needs ~35ms per
-        // frame.  Four tokens let a burst produce up to 4 renders while the
-        // long-term average is still the configured interval (15fps).
-        const double cap = tile ? 2.0 : 4.0;
-        if (last == 0) {
-            last = now;
-            tokens = 1.0;
-        } else {
-            double dt = static_cast<double>(now - last);
-            tokens = std::min(cap, tokens + dt * target_fps / 1000.0);
-            last = now;
-        }
-        if (tokens >= 1.0) {
-            tokens -= 1.0;
+        interval = std::max<int64_t>(1, interval);
+        if (next == 0) {
+            next = now + interval;
             return true;
         }
-        return false;
+        if (now + 5 < next) return false;  // 5 ms early tolerance
+        next += interval;
+        // Fell behind (burst/stall): re-anchor instead of firing a burst.
+        if (next < now) next = now + interval;
+        return true;
     }
     struct Size2 {
         int w = 0;
@@ -4742,8 +4738,12 @@ private:
         // JPEG ~40-220ms) share ONE preview worker; rendering the tile every
         // 100ms starved the single channel to ~2.5fps (measured 2026-12-11)
         // whenever the same task was also on an open merge wall.
-        const int64_t tile_budget =
-            want_single ? std::max<int64_t>(tile_interval_ms_, 400) : 0;
+        // 2026-12-14 (iteration 111): the merge tile is capped at 10 fps like the
+        // single view.  The old 400 ms compromise kept the single channel smooth
+        // while both views were open, but the product requirement is a 10 fps
+        // merge wall.  The token buckets below still split the preview worker
+        // fairly (each render instance is one bucket slot).
+        const int64_t tile_budget = 0;
         bool due_tile = want_tile && preview_due(now, true, tile_budget);
         // Do NOT drop the tile just because the single is due.  With the single
         // budget capped at 15fps and the worker rendering ~13fps, the token
@@ -6226,6 +6226,10 @@ private:
                 async_dump = (rc == 0);
             }
         }
+        log_info(cfg_.task_id + " alarm clip rc=" + std::to_string(rc) +
+                 " ring=" + std::string(recorder_ && recorder_->running() ? "on" : "off") +
+                 " multi=" + std::string(use_multi_ ? "1" : "0") +
+                 " nodump=" + std::string(std::getenv("AIDETECT_NO_DUMP") ? "1" : "0"));
         if (rc != 0) {
             log_warn(cfg_.task_id + " alarm video failed rc=" + std::to_string(rc));
             pending_ = PendingVideo{};
@@ -6314,6 +6318,14 @@ private:
         if (!pending_.active) return;
         if (!force && now_ms() < pending_.ready_ms) return;
         bool ok = false;
+        {
+            std::error_code dec;
+            const auto tsz = std::filesystem::exists(pending_.tmp_path)
+                                 ? static_cast<long long>(std::filesystem::file_size(pending_.tmp_path, dec))
+                                 : -1LL;
+            log_info(cfg_.task_id + " finalize: tmp=" + pending_.tmp_path +
+                     " size=" + std::to_string(tsz) + " final=" + pending_.final_path);
+        }
         // The ring writer can publish the file just after request_clip()
         // returns on a busy box; retry briefly before declaring it missing.
         for (int i = 0; i < 30; ++i) {
@@ -6339,10 +6351,18 @@ private:
             ok = !ec && std::filesystem::exists(pending_.final_path) &&
                  std::filesystem::file_size(pending_.final_path) > 1024;
             if (!ok) log_warn(cfg_.task_id + " alarm clip move failed: " + ec.message());
+        } else if (std::filesystem::exists(pending_.final_path) &&
+                   std::filesystem::file_size(pending_.final_path) > 1024) {
+            // 2026-12-14: the clip was already moved to its final path (a second
+            // finalize for the same alarm, e.g. the next save_alarm finalizing a
+            // still-pending entry).  The tmp file is gone but the video exists;
+            // reporting NO video here is what made other channels lose their
+            // alarm videos while the file sat on disk.
+            ok = true;
+            log_info(cfg_.task_id + " alarm clip already at " + pending_.final_path);
         } else {
             log_warn(cfg_.task_id + " dump file missing: " + pending_.tmp_path);
-        }
-        if (ok) {
+        }        if (ok) {
             ensure_browser_mp4(pending_.final_path);
             pending_.report["video"] = pending_.final_path;
             std::error_code sec;
@@ -6429,7 +6449,13 @@ private:
     // preview thread also renders the merge tile and the frame is scaled
     // first), which the user perceives as stutter.  The render itself costs
     // ~17 ms (singleMs), so a 66 ms budget is safe and gives ~15 fps.
-    int preview_interval_ms_ = 66;
+    // 2026-12-14 (iteration 111): single-channel preview is capped at exactly
+    // 10 fps (100 ms).  Sources slower than 10 fps are followed frame by frame
+    // (the token bucket never invents frames).
+
+    // Slightly ahead of the 10 fps target: the preview worker renders ~86% of
+    // the due frames (measured 43/50 per 5 s), so an 85 ms slot lands on 10 fps.
+    int preview_interval_ms_ = 85;
     // Diagnostics for the "single channel renders 3fps" investigation.
     uint64_t pv_calls_ = 0, pv_calls_prev_ = 0, pv_want_single_ = 0, pv_due_ = 0;
     uint64_t pv_busy_skip_ = 0, pv_rendered_ = 0;
@@ -6437,9 +6463,13 @@ private:
     int pv_w_tile_ = 0, pv_w_single_ = 0;
     int64_t last_pv_w_stats_ = 0;
     int64_t last_pv_stats_ms_ = 0;
+    int64_t next_due_ms_ = 0;
+    int64_t tile_next_due_ms_ = 0;
     double src_fps_ = 0;
     double tokens_ = 1.0;
-    int64_t tile_interval_ms_ = 120;  // merge tile budget (8.3 Hz)
+    // Merge wall is capped at 10 fps as well; when every channel in the group
+    // is slower than 10 fps the wall simply follows the fastest tile.
+    int64_t tile_interval_ms_ = 100;
     double tile_tokens_ = 1.0;
     int64_t tile_last_token_ms_ = 0;
     int64_t last_token_ms_ = 0;
