@@ -47,7 +47,7 @@ const modalVisible = computed({
   },
 })
 
-const rules = {
+const rules = computed(() => ({
   name: [
     { required: true, message: '请输入通道名称' },
     { message: '名称不超过20个字符', trigger: ['input', 'blur'], max: 20 },
@@ -62,10 +62,10 @@ const rules = {
   ],
   protocolType: [{ required: true, message: '请选择探测协议' }],
   address: [
-    { required: true, message: '请输入视频地址' },
+    { required: true, message: isGcloud.value ? '请输入视频code' : '请输入视频地址' },
     { message: 'URL不超过255个字符', trigger: ['input', 'blur'], max: 255 },
   ],
-}
+}))
 
 const { formRef, validate } = useNaiveForm()
 
@@ -100,11 +100,12 @@ async function onSave() {
     const fn = formModel.value.id
       ? api.channel.putChannelUpdateChannel
       : api.channel.postChannelAddChannel
-    // The backend protocol enum only accepts 0..5.  MP4 is a frontend-only
-    // option; persist it as "手动填写" (0) and let the .mp4 address identify
-    // the file source.
+    // The backend protocol enum only accepts 0..5.  MP4 and the group security
+    // cloud platform are frontend-only options; persist them as "手动填写" (0)
+    // and let the address prefix (file path / gcloud://<code>) identify the
+    // source.
     const payload: any = { ...formModel.value }
-    if (Number(payload.protocolType) === 99)
+    if (Number(payload.protocolType) === 99 || Number(payload.protocolType) === 98)
       payload.protocolType = 0
     const [error, res]: any = await utils.tryit(fn)(payload)
     if (error || !res.isSuccess)
@@ -136,10 +137,13 @@ async function loadDetail() {
     formModel.value = { ...res.data, appType: res.data.appType } as any
     if (/\.mp4(?:$|\?)/i.test(formModel.value.address || ''))
       formModel.value.protocolType = 99 as any
+    if ((formModel.value.address || '').startsWith('gcloud://'))
+      formModel.value.protocolType = 98 as any
   }
 }
 
 // 获取协议类型选项；MP4 是本地测试视频，固定值 99（后端只存储）。
+// 集团安全云平台只填视频code，固定值 98（后端存 0 + gcloud://code 地址）。
 const protocalTypeOptions = computed(() => {
   const options = [...(appStore.protocolTypeEnum || [])]
   if (!options.some((x: any) => Number(x.value) === 99)) {
@@ -149,11 +153,38 @@ const protocalTypeOptions = computed(() => {
       remark: '本地视频循环播放（不上报告警）',
     })
   }
+  if (!options.some((x: any) => Number(x.value) === 98)) {
+    options.push({
+      label: '集团安全云平台',
+      value: 98,
+      remark: '填入集团监控的视频code（如 11000000021322004804），自动获取视频流',
+    })
+  }
   return options
 })
 
 const isMp4 = computed(() => Number(formModel.value.protocolType) === 99)
+const isGcloud = computed(() => Number(formModel.value.protocolType) === 98)
+// The operator only enters the video code; the stored address carries it as
+// gcloud://<code> (protocolType 0 on the backend, like MP4).
+const gcloudCode = computed({
+  get: () => (formModel.value.address || '').replace(/^gcloud:\/\//, ''),
+  set: (v: string) => {
+    const code = (v || '').trim()
+    formModel.value.address = code ? `gcloud://${code}` : ''
+  },
+})
 const uploading = ref(false)
+
+// Switching to/away from the group cloud platform must not keep the previous
+// protocol's address (an rtsp URL would be saved as the video code).
+watch(() => formModel.value.protocolType, (v, old) => {
+  const addr = formModel.value.address || ''
+  if (Number(v) === 98 && !addr.startsWith('gcloud://'))
+    formModel.value.address = ''
+  if (Number(old) === 98 && Number(v) !== 98 && addr.startsWith('gcloud://'))
+    formModel.value.address = ''
+})
 
 async function uploadFile({ file, onFinish, onError }: any) {
   const raw = file?.file
@@ -258,7 +289,7 @@ watch(
             />
           </n-form-item-grid-item>
 
-          <n-form-item-grid-item :label="isMp4 ? 'MP4 视频' : '视频地址'" path="address">
+          <n-form-item-grid-item :label="isMp4 ? 'MP4 视频' : isGcloud ? '视频code' : '视频地址'" path="address">
             <div v-if="isMp4" class="w-full">
               <n-upload
                 :show-file-list="false"
@@ -275,6 +306,19 @@ watch(
               </div>
               <div class="mt-1 text-12px text-[#8aa4c8]">
                 完成后任务通道循环播放该视频，检测照常运行，但不会上传告警事件。
+              </div>
+            </div>
+            <div v-else-if="isGcloud" class="w-full">
+              <n-input
+                v-model:value="gcloudCode"
+                v-trim
+                placeholder="请输入集团监控的视频code，例如 11000000021322004804"
+                maxlength="64"
+                show-count
+              />
+              <div class="mt-1 text-12px text-[#8aa4c8]">
+                只填视频code（海康监控清单「集团监控的code」列）；保存为 gcloud://&lt;code&gt;，
+                由集团安全云平台按 code 获取主码流地址。
               </div>
             </div>
             <n-input

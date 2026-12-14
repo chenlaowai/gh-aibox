@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 110
+iteration: 116
 updated: 2026-12-14
 commit: -
 -->
@@ -2136,3 +2136,57 @@ commit: -
   4. 4K 单路预览仍封顶 1080p（生产发的是 4K/2fps，代价是 1.3MB/帧）。
 - 代价：慢通道会出现同一帧重复发送（浏览器解码同一张图），带宽按 10fps 上限计；
   4K 通道内容帧率仍受限，但不再"快进"。
+### ADR-139 告警片段收尾必须单所有权（infer 线程 vs 解码线程不再并发 finalize）
+
+- 日期：2026-12-14（迭代 116，v1.4.68）
+- 背景：`detect()` 在 infer 线程，`save_alarm → finalize_video` 也在 infer 线程；解码线程每帧调
+  `finalize_video(false)`，`pending_.ready_ms` 一过就进入同一 `pending_`。两边各 rename、各跑
+  `ffmpeg -movflags +faststart` 转码到同一 `.h264.tmp.mp4`、各上报一次 → MP4 moov 损坏（前端 0:00）、
+  同秒两条告警行。日志证据：`finalize … size=1478097` 3s 后 `finalize … size=-1` + `already at`，
+  `ffmpeg: Unable to re-open … for the second pass`。
+- 决定：`PendingVideo` 增加 `finalizing / async_pending / gen`，`finalize_video` 抢 `finalizing`
+  所有权后在本线程收尾；`finalize(false)` 只处理 sail dump（`async_pending`），ring/worker 片段由
+  `save_alarm` 线程独占；`save_alarm` 另加 `save_alarm_mu_` 串行；同秒文件名冲突加 `_2…`；
+  转码临时文件名带序号；上报前用 libavformat 校验（有视频流且时长>0），不可播不写 video。
+- 代价：一次告警的转码（HEVC 约 20s）仍占住 infer 线程（不阻塞解码/预览）；`finalize(false)` 对
+  ring 片段不再兜底，若 `save_alarm` 线程异常退出可能丢该片段（用校验日志发现）。
+
+### ADR-140 告警上报 500 先按 imgPath 查重再重试（取代 ADR-136 的"直接重试"）
+
+- 日期：2026-12-14（迭代 116，v1.4.68）
+- 背景：.NET `ReportAlarmEvent` 是**先插入告警行、再清理旧文件**；`DeleteSystemAlarmEventAsync →
+  FileService.Delete` 抛 `ArgumentOutOfRangeException`（`AlarmService.cs:73`），所以它总回 500 但行已入库。
+  直接重试因此给每条告警插了第二行（老版本还有并发 finalize 的双重上报，见 ADR-139）。
+- 决定：第一次失败后，重试前调 `/aibox/api/Alarm/QueryAlarmPage?taskId=`，按 imgPath（或文件名）匹配最近 20 条，
+  命中即视为已上报（日志 `alarm already recorded after 500`），不再 POST；未命中才重试。
+- 代价：一次额外查询（仅失败路径）；.NET 的清理 bug 仍在，告警可能显示“上传失败”状态。
+
+### ADR-141 包环窗口按环内实际范围裁剪；pre-roll 不足把缺的秒数补给 post
+
+- 日期：2026-12-14（迭代 116，v1.4.68）
+- 背景：冷启动/包环刚重建/短暂卡流时环内没有完整 pre-roll，原逻辑算出的窗口落在环外，片段直接
+  `no packet in window` / `deadline`（13:28、15:23 实测无视频）。
+- 决定：`write_clip` 把 start/end 夹到 `[ring.front, ring.back]`；写入触发时间 = alarm + max(post,
+  pre+post-have_pre)，即缺的 pre 用 post 补齐，片段仍是配置时长；窗口塌缩到一包时退化为用整环。
+  片段短于配置 80% 打 WARN；仍从关键帧开始（ADR 旧约：HEVC 中途起播不可解码）。
+- 代价：冷启动的片段里告警图不在正中（前置内容不足）；关键帧前置会让实际时长略大于配置（实测 10s 配置 → 11.36s）。
+
+### ADR-142 集团安全云平台用 gcloud://<视频code> 接入，协议前端值 98 存 0
+
+- 日期：2026-12-14（迭代 116，v1.4.68）
+- 背景：对接手册要求带 APPID/APPKEY 签名调 `/vic/cms/v1/camera/livestream` 取 rtspUrl；.NET 的
+  protocolType 枚举只有 0..5，前端已有 MP4=99（存 0 + 路径）的先例。
+- 决定：前端新增“集团安全云平台”(98)，只让用户填“视频code”，地址存 `gcloud://<code>`、protocolType 存 0；
+  AI 侧 `gcloud.hpp` 解析/签名/取流，host/APPID/APPKEY 有内置默认（117.88.69.250:9193 / 844000673 /
+  内置 key），可用 `AIDETECT_GCLOUD_*` 覆盖；`/channel/probe` 与任务都先 resolve 再走网关+包环；支持 HTTP 与 HTTPS。
+- 代价：APPKEY 内置在二进制源码里（与 isc:// 凭证进 DB 同等级暴露）；平台 9193 是明文 HTTP（手册写 HTTPS）。
+
+### ADR-143 空合流组每秒重发占位；任务通道只列 status==1 的任务
+
+- 日期：2026-12-14（迭代 116，v1.4.68）
+- 背景：没有任务的合流组没有任何瓦片更新，`dirty` 不再置位，晚到/重连的看客可能看不到画面；
+  任务下拉把 55 个任务（43 个已停止）全列出来，实时预览菜单很长。
+- 决定：`Aggregator::loop` 在 9 格全空且“1 秒未发”时强制重合成（每秒 1 帧“任务未配置”网格）；
+  `current-preview` 用 `Task/GetTaskPage` 的 `status==1` 过滤“任务通道”（合流固定保留），10s 刷新，
+  选中项被停用自动切到第一个可用通道；查询失败时保守显示全部。
+- 代价：空组合流看客会多收 1Hz 的黑底占位图（约 65KB/s）；任务状态有最多 10s 的显示延迟。

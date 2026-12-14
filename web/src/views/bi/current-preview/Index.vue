@@ -175,35 +175,68 @@ watch(isConnected, (newVal) => {
   }
 })
 
-onMounted(async () => {
-  try {
-    const [error, r1]: any = await utils.tryit(api.task.getTaskGetTaskDropdown)()
-    if (error || !r1.isSuccess)
-      return
+// 任务通道只列出已启动（运行中）的任务；合流通道固定保留。
+// 没有启动的任务先不显示，等启动后再出现在任务通道里（定时刷新菜单）。
+const rawMenu = ref<API.GetTaskDropdownResult[]>([])
 
-    const mapOptions = (items: API.GetTaskDropdownResult[], depth = 0): MenuOption[] => {
-      return items.map(item => ({
-        label: depth === 0 ? item.code : () => h(NEllipsis, null, { default: () => item.code }),
+function mapTaskMenu(items: API.GetTaskDropdownResult[], runningIds: Set<string> | null): MenuOption[] {
+  return items.map(item => {
+    if (item.id === 'root_task') {
+      // runningIds == null 表示状态查询失败：保守地全部显示，避免菜单消失。
+      const children = (item.children || []).filter((c: any) =>
+        !runningIds || runningIds.has(c.id))
+      return {
+        label: item.code,
         key: item.id!,
-        children: item.children ? mapOptions(item.children, depth + 1) : undefined,
-      }))
-    }
-
-    // The AI detector already owns four 3x3 merge groups (all_1..all_4).
-    // Older backends derive the menu from VideoRoute/9 and may return only
-    // three; keep the Web UI usable by appending the missing channel.
-    const merge = (r1.data || []).find((item: API.GetTaskDropdownResult) => item.id === 'root_merge')
-    if (merge) {
-      merge.children = merge.children || []
-      const mergeIds = new Set(merge.children.map((item: API.GetTaskDropdownResult) => item.id))
-      for (let i = 1; i <= 4; i++) {
-        if (!mergeIds.has(`all_${i}`))
-          merge.children.push({ id: `all_${i}`, code: `通道${i}` } as API.GetTaskDropdownResult)
+        children: children.length ? mapTaskMenu(children, runningIds) : undefined,
       }
     }
+    if (item.id === 'root_merge')
+      return { label: item.code, key: item.id!, children: mapTaskMenu(item.children || [], runningIds) }
+    return {
+      label: () => h(NEllipsis, null, { default: () => item.code }),
+      key: item.id!,
+      children: item.children ? mapTaskMenu(item.children, runningIds) : undefined,
+    }
+  })
+}
 
-    options.value = mapOptions(r1.data)
-    if (options.value.length > 0) {
+async function fetchRunningTaskIds(): Promise<Set<string> | null> {
+  try {
+    const [error, res]: any = await utils.tryit(api.task.getTaskGetTaskPage)({ PageIndex: 1, PageSize: 500 })
+    if (error || !res?.isSuccess)
+      return null
+    const list = res.data?.list || []
+    return new Set(list.filter((t: any) => Number(t.status) === 1).map((t: any) => t.id))
+  }
+  catch {
+    return null
+  }
+}
+
+async function loadPreviewMenu(initial = false) {
+  try {
+    if (!rawMenu.value.length) {
+      const [error, r1]: any = await utils.tryit(api.task.getTaskGetTaskDropdown)()
+      if (error || !r1.isSuccess)
+        return
+      // The AI detector already owns four 3x3 merge groups (all_1..all_4).
+      // Older backends derive the menu from VideoRoute/9 and may return only
+      // three; keep the Web UI usable by appending the missing channel.
+      const merge = (r1.data || []).find((item: API.GetTaskDropdownResult) => item.id === 'root_merge')
+      if (merge) {
+        merge.children = merge.children || []
+        const mergeIds = new Set(merge.children.map((item: API.GetTaskDropdownResult) => item.id))
+        for (let i = 1; i <= 4; i++) {
+          if (!mergeIds.has(`all_${i}`))
+            merge.children.push({ id: `all_${i}`, code: `通道${i}` } as API.GetTaskDropdownResult)
+        }
+      }
+      rawMenu.value = r1.data || []
+    }
+    const runningIds = await fetchRunningTaskIds()
+    options.value = mapTaskMenu(rawMenu.value, runningIds)
+    if (initial && options.value.length > 0) {
       const firstOption = options.value[0]
       expandedKeys.value = [firstOption.key as string]
       if (firstOption.children?.length) {
@@ -217,9 +250,47 @@ onMounted(async () => {
         connect(selectedKey.value)
       }
     }
+    else if (selectedKey.value) {
+      // 当前选中的任务被停止/删除后，切换到第一个仍然可用的通道。
+      const keys = new Set<string>()
+      const collect = (items: MenuOption[]) => {
+        for (const item of items) {
+          if (item.key != null)
+            keys.add(String(item.key))
+          if (Array.isArray(item.children))
+            collect(item.children)
+        }
+      }
+      collect(options.value)
+      if (!keys.has(selectedKey.value)) {
+        const first = options.value[0]
+        const nextKey = (first?.children?.[0]?.key ?? first?.key) as string | undefined
+        if (nextKey) {
+          selectedKey.value = nextKey
+          if (isConnected.value)
+            switchKey(nextKey)
+          else
+            connect(nextKey)
+        }
+      }
+    }
   }
   catch (error) {
     console.error('获取菜单失败:', error)
+  }
+}
+
+let menuTimer: ReturnType<typeof setInterval> | null = null
+
+onMounted(async () => {
+  await loadPreviewMenu(true)
+  menuTimer = setInterval(() => { void loadPreviewMenu(false) }, 10000)
+})
+
+onBeforeUnmount(() => {
+  if (menuTimer) {
+    clearInterval(menuTimer)
+    menuTimer = null
   }
 })
 </script>

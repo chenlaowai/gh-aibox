@@ -412,6 +412,7 @@ private:
         bool was_active = false;
         bool blank_stale_once = false;
         int64_t last_compose = 0;
+        int64_t last_keepalive_ms = 0;
         // Compose triage (2026-12-01): "wait" is how long the loop waited for a
         // fresh tile, "compose" the copy/encode pass, "enc" the JPEG encode.
         int64_t stat_n = 0, stat_wait = 0, stat_compose = 0, stat_enc = 0;
@@ -449,6 +450,20 @@ private:
                 groups_[g].cv.wait_for(lk, std::chrono::milliseconds(200),
                                        [&] { return stop_ || groups_[g].dirty; });
                 if (stop_) break;
+                // A merge wall with no tasks (or only stopped tasks) has no
+                // tile updates, so nothing would ever mark it dirty again and
+                // a late viewer could wait forever for a picture.  Re-publish
+                // the all-"任务未配置" grid once a second while it is watched.
+                bool all_empty = true;
+                for (int i = 0; i < 9; ++i) {
+                    if (!groups_[g].is_empty[i]) { all_empty = false; break; }
+                }
+                const int64_t t_keep = now_ms();
+                if (!groups_[g].dirty && all_empty &&
+                    t_keep - last_keepalive_ms >= 1000) {
+                    groups_[g].dirty = true;
+                    last_keepalive_ms = t_keep;
+                }
                 if (!groups_[g].dirty) continue;
                 groups_[g].dirty = false;
                 st = groups_[g].status_src;
@@ -1069,8 +1084,11 @@ public:
         try {
             if (url.rfind("isc://", 0) == 0)
                 url = IscResolver::resolve(address);
+            else if (url.rfind("gcloud://", 0) == 0)
+                url = GcloudResolver::resolve(address);
         } catch (const std::exception& e) {
-            err = std::string("ISC: ") + e.what();
+            err = std::string(url.rfind("gcloud://", 0) == 0 ? "GCLOUD: " : "ISC: ") +
+                  e.what();
         }
         std::string resolution;
         if (err.empty()) {
@@ -1434,12 +1452,47 @@ private:
         return false;
     }
 
+    // Has the backend already stored this alarm?  ReportAlarmEvent inserts the
+    // row and then throws while cleaning up old files (AlarmService
+    // .AddAIAlarmEventAsync -> DeleteSystemAlarmEventAsync), so it answers 500
+    // even though the alarm IS stored.  Blindly retrying that 500 inserted a
+    // second row for every alarm (the duplicate cards in 告警预览).  Before a
+    // retry, look the alarm up by task + image path (the newest rows of that
+    // task include the one just reported).
+    bool alarm_already_recorded(const std::string& task_id,
+                               const std::string& image) {
+        if (task_id.empty() || image.empty()) return false;
+        std::string url = cfg_.report_base + "/aibox/api/Alarm/QueryAlarmPage";
+        std::map<std::string, std::string> headers{
+            {"Authorization", "Bearer " + jwt_.create("admin")}};
+        Json body = {{"pageIndex", 1}, {"pageSize", 20}, {"taskId", task_id}};
+        auto r = HttpClient::post(url, body.dump(), headers, 5000);
+        if (r.status < 200 || r.status >= 300) return false;
+        try {
+            auto j = Json::parse(r.body);
+            if (!j.contains("data") || !j["data"].contains("list")) return false;
+            const std::string name = image.substr(image.find_last_of('/') + 1);
+            for (auto& it : j["data"]["list"]) {
+                std::string p = it.value("imgPath", "");
+                if (p == image) return true;
+                // The API may return a path relative to the media root; the
+                // alarm file name (stamp) is unique per alarm.
+                if (!name.empty() && p.size() >= name.size() &&
+                    p.compare(p.size() - name.size(), name.size(), name) == 0)
+                    return true;
+            }
+        } catch (...) {
+        }
+        return false;
+    }
+
     void report_alarm(const std::string& task_id, const Json& report) {
         std::string url = cfg_.report_base + "/aibox/api/ai/ReportAlarmEvent";
         std::map<std::string, std::string> headers{
             {"Authorization", "Bearer " + jwt_.create("admin")}};
         const std::string body = report.dump();
         const std::string video = report.value("video", "");
+        const std::string image = report.value("image", "");
         auto r = HttpClient::post(url, body, headers, 5000);
         if (r.status >= 200 && r.status < 300) {
             log_info("alarm reported: " + task_id + " video=" +
@@ -1454,9 +1507,18 @@ private:
         // worker is busy).  The alarm row then loses its video path - the user
         // saw "recent alarms have no alarm video".  Retry in the background so
         // the alarm thread (inference) never blocks on HTTP.
-        std::thread([url, headers, body, task_id, video]() {
+        // 2026-12-14 (iteration 116): the 500 is usually thrown by the .NET's
+        // post-insert file cleanup, i.e. the row is already stored; check
+        // before retrying so the alarm is not duplicated.
+        std::thread([this, url, headers, body, task_id, video, image]() {
             for (int attempt = 2; attempt <= 4; ++attempt) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(800 * attempt));
+                if (alarm_already_recorded(task_id, image)) {
+                    log_info("alarm already recorded after 500 (no duplicate report): " +
+                             task_id + " video=" +
+                             (video.empty() ? std::string("NO") : std::string("yes")));
+                    return;
+                }
                 auto rr = HttpClient::post(url, body, headers, 5000);
                 if (rr.status >= 200 && rr.status < 300) {
                     log_info("alarm reported after retry " + std::to_string(attempt) +
@@ -1466,6 +1528,10 @@ private:
                 }
                 log_warn("alarm report retry " + std::to_string(attempt) +
                          " failed: status=" + std::to_string(rr.status));
+            }
+            if (alarm_already_recorded(task_id, image)) {
+                log_info("alarm already recorded (gave up retrying): " + task_id);
+                return;
             }
             log_error("alarm report gave up after 4 attempts: " + task_id);
         }).detach();

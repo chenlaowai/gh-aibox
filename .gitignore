@@ -30,3 +30,6 @@ web/.vite/
 *.log.tmp
 .DS_Store
 Thumbs.db
+
+# Frontend build temp dir (Windows esbuild)
+web/.tmpbuild/

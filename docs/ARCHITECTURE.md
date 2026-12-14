@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 91
-updated: 2026-12-05
+iteration: 116
+updated: 2026-12-14
 commit: -
 -->
 
@@ -18,7 +18,9 @@ gh-aibox-dev/
     common.hpp                  # AppConfig/TaskConfig、JWT、HTTP client、metrics、文件工具
     model.hpp                   # ModelSpec 注册表 + ModelInstance + 多实例 ModelScheduler
     isc.hpp                     # ISC 签名/HTTPS 解析
-    task.hpp                    # Task：RTSP/ISC/本地解码、多模型推理、告警图/5+5 视频、预览
+    gcloud.hpp                  # 集团安全云平台签名/取流地址（gcloud://<视频code>）
+    alarm_recorder.hpp          # 告警时间戳包环（编码包→MP4，pre/post 窗口）
+    task.hpp                    # Task：RTSP/ISC/gcloud/本地解码、多模型推理、告警图/5+5 视频、预览
     server.hpp                  # StreamHub/WsSession、4 组合流、TaskManager、HttpServer、occupancy
   docker/
     Dockerfile                  # 基于 aibox-api:latest + env/sdk + OpenSSL1.1
@@ -87,6 +89,14 @@ env/sdk/
 - `main.cpp`：启动后 2s 首轮 `reconcile_from_backend`，随后常驻线程每 2s 同步兜底；前端保存成功后直接 POST 9000 `/task/reload_config`（CORS+JWT），`TaskManager` 拉新配置后调用 Task 热更新（推理线程帧间重建 models/ROI，不释放槽位）；仅源地址/任务名变化才 stop/start。每轮还调用 `supervise_stalled_tasks`：曾出帧、2 分钟无帧的任务按 30s 间隔逐个 stop/start（10 分钟退避），用于打破 `Decoder::read()` 永久阻塞；从未出帧的任务不重启，避免 ISC 会话被抢。
 - `common.hpp`：`AppConfig`/`TaskConfig` 解析、JWT HS256、HTTP client、`/proc`/`sail` metrics、文件工具。
 - `model.hpp`：`ModelSpec` 注册表（reflectivejacket/reflectivejacket_sky/safetyhelmet/lifejacket/cigarette/person/people/people_big/vest/helmet/helmet_v3/smoking_call/boat_life_jacket/people_gather/crowd_head）；`head`/`head_count`（人数监控）已于 2026-12-01 删除，不要再加；`ModelInstance` 支持多输出；`ModelScheduler` 按 busy 选实例、按 `AIDETECT_MAX_INSTANCES` 扩容。**推理准入是 FIFO 票据闸门**：`enter_queue()` 按到达顺序放行、最多 `AIDETECT_INFER_CONCURRENCY`（默认 2）个并发，取代原全局 `infer_mu_`（ADR-079）；每模型实例池 `max(1, 并发/2)`，避免同模型任务挤在一个 engine 锁上。`AIDETECT_PROFILE`（或容器内 `/tmp/aidetect_profile`）打开每模型 `n/avg/wait_avg/max/peak_pending` 统计，用来区分“等锁”和“TPU 计算”。
+- `gcloud.hpp`：`gcloud://<视频code>`（或 `gcloud://[appid:appkey@]host[:port]?code=…`）解析；按《安全视频云平台业务对接手册》
+  4.5 节签名（`Base64(HMAC-SHA256(APPKEY, "GET\n<path?query>\n<ts>\n<nonce>\n\n"))`，头 `X-VIC-APP-ID/TIMESTAMP/NONCE/SIGNATURE`），
+  `GET /vic/cms/v1/camera/livestream?deviceNo=<code>&streamId=0&outProtocol=3`，取 `data.rtspUrl`（回退 rtmp/flv/hls）；5 分钟缓存，
+  失败复用旧 URL；host/APPID/APPKEY 可用 `AIDETECT_GCLOUD_*` 覆盖（默认 117.88.69.250:9193，明文 HTTP 也支持 HTTPS）。
+  `/channel/probe` 与 `Task`（`start_gcloud_gateway`，run_single/run_multi/重连）都先 resolve 再走 ffmpeg 网关+包环。
+- `alarm_recorder.hpp`：包环窗口按环内实际范围裁剪；pre-roll 不足时把缺的秒数补到 post；写片段必须从关键帧开始。
+  `Task::finalize_video` 用 `pending_mu_` + `finalizing/async_pending/gen` 保证**一个片段只有一个收尾线程**（infer 线程
+  save_alarm 与解码线程 finalize(false) 不再并发 rename/转码/上报），并在上报前用 libavformat 校验 MP4 可播。
 - `isc.hpp`：`isc://` 解析（protocol/transcode/videotype/https/streamType）、HMAC-SHA256 签名、HTTPS POST、`data.url` 提取；按生产参数请求 Artemis，断流重连重新 resolve；206.68 到 ISC 的网络仍被 ACL 拒绝，当前用 `.25` 的 443/554 转发。
 - `task.hpp`：一个任务一个线程；`sail::Decoder` 读 RTSP/本地文件（ISC 先解析）；多模型循环；YOLOv11/DamoYOLO 两套后处理/NMS/ROI；**按需预览**（`preview_target` 1080p 只缩不放、`preview_due` 令牌桶真 10fps、`render_preview_fast` VPP+矩形+中文 plate+JPU、`render_tile_fast` 合流瓦片）；预览编码在独立 `preview_thread_`，解码线程只 PUSH 最新帧（worker busy 时丢帧），避免 9 路串行 JPEG 阻塞解码造成合流慢动作；推理队列改为 `InferJob{img,frame_ts}` 且只保留最新帧，`dets_ms_=frame_ts`；预览用“帧时间 + 轨迹历史”绑定：`PreviewTrack` 保存 `(ts,box)`，新检测按 `dets_ts` 找轨迹当时的姿态并只修正增量，帧间用 LK（960 宽、VPU 预缩放）+ 内框模板匹配推进，属性框漏检时用全帧人员框重锚，框中心离开 ROI 当帧删除（见 `docs/PREVIEW_PIPELINE.md` 第 13 节）；`publish_status` 1Hz 心跳重连画面（时钟/已断开秒数），并在 tile 右上绘 `taskName` OSD（重连状态也绘、no_task 不绘）；`taskArea` 解析为 `roi_polygons_`，单通道/合流/告警图绘绿色区域线；检测结果在 `update_alarm` 入口和 `dets_` 写回前按框中心过滤 ROI（算法 region 为空回退任务级 ROI），区域外不画框/不告警；`/task/get_area_frame` 走无框原图 `area_jpeg_`；每模型独立告警窗口（`report_gap=max(task_gap, algo_gap)` + `next_report_ms` 硬门控）；**单模式用单媒体源网关**（一个 ffmpeg 只拉一条上游，`-c copy` 出两路本地 MPEG-TS/UDP：解码一路、时间戳包环一路），告警取前后 5s；multi 模式用包环/worker 回退；高分辨率任务走 `HighResGate`。
 - `task.hpp`（2026-12-05）：**dmabuf 生命周期**——`sail::Decoder` 只在真正必要时重建（网关故障走"软重连"：复用本地 UDP 端口、保留 decoder，udp 输入带 5s 读超时；连续 2 次软重连失败才硬重建）；`upstream_dead()` 的通道不再被 stream supervisor 整任务重建；预览缓冲按 (format,size) 池化。每次硬重建会分配一整套 VPU 缓冲，是 dmabuf 增长的主要来源。

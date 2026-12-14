@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 39
-updated: 2026-11-12
+iteration: 116
+updated: 2026-12-14
 commit: -
 -->
 
@@ -115,6 +115,17 @@ bash env/test_sail.sh
 - 算法对齐口径（2026-12-01 起）：以 `test/aibox-model-web` 为唯一参考；`people/people_big/vest/helmet/helmet_v3` 都是 alpha `1/255`，`behavior` 1.0，`boat` 按宽度分支（2500~2999 用 1/255）。`head`/`head_count`（人数监控）已删除，禁止重新引入。
 - 宿主看门狗：`tools/aidetect_watchdog.sh` + `aidetect_watchdog.{service,timer}` 安装到 `/usr/local/bin` 与 `/etc/systemd/system`，每 60s 探 `127.0.0.1:9000/health`（401 也算活着）；连续 3 次失败 `docker restart`，仍失败 sync 后 `sysrq-b` 强制重启（D 状态进程只能这样清，见 ADR-102）。部署新版本用 `docker create` 新容器 + 改名旧容器（restart=no）+ sysrq 重启，旧容器保留回滚。
 - 新增环境变量：`AIDETECT_PEOPLE_CONF`（覆盖 people 单阈值，调试用）、`AIDETECT_PEOPLE_DEEP_INTERVAL_MS` 仍存在但 deep 模式已改成每轮重跑（参考实现没有缓存）。
+- 集团安全云平台（`src/gcloud.hpp`，通道地址 `gcloud://<视频code>`）：`AIDETECT_GCLOUD_HOST`（默认 `117.88.69.250:9193`）、
+  `AIDETECT_GCLOUD_SCHEME`（默认 `http`，也支持 `https`）、`AIDETECT_GCLOUD_APPID`（默认 `844000673`）、
+  `AIDETECT_GCLOUD_APPKEY`（默认内置）、`AIDETECT_GCLOUD_STREAM`（默认 0 主码流）、`AIDETECT_GCLOUD_PROTOCOL`
+  （outProtocol，默认 3=rtsp）。接口：`GET /vic/cms/v1/camera/livestream?deviceNo=<code>&streamId=0&outProtocol=3`，
+  签名 `Base64(HMAC-SHA256(APPKEY,"GET\n<path?query>\n<ts>\n<nonce>\n\n"))`，头 `X-VIC-APP-ID/TIMESTAMP/NONCE/SIGNATURE`。
+  前端“探测协议”多一个 98=集团安全云平台（只填视频code；存 protocolType=0 + `gcloud://` 地址，同 MP4=99 的方式），
+  通道管理列表/探测/任务都用 AI 的 `/channel/probe` → ffmpeg 验证。
+- 实时预览菜单：`任务通道` 只显示 `Task/GetTaskPage` 里 `status==1` 的任务（10s 刷新）；合流通道固定显示。空合流组每秒
+  重发 9×“任务未配置”网格（`Aggregator`）。`/task/list` 仍是实际运行态（12 个任务）的权威来源。
+- 告警：`finalize_video` 有单所有权（`pending_mu_`/`finalizing`），别在解码线程再去收尾 ring 片段；上报 500 先查重
+  （`QueryAlarmPage`）再重试；上报前 MP4 必须过 `mp4_playable` 校验。http client 现在支持 https（`HttpClient::get` 自动判断）。
 - 前端算法配置：参数目录在 `web/src/constants/algoConfigCatalog.ts`，卡片组件
   `web/src/views/bi/task-management/AlgoConfigCards.vue`；新增/修改参数必须同步
   `test/aibox-model-web/algorithms.py` 的默认值/范围/步进，并在 aidetect 的

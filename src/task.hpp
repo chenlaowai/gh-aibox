@@ -21,6 +21,7 @@
 #include "alarm_recorder.hpp"
 #include "decode_pool.hpp"
 #include "isc.hpp"
+#include "gcloud.hpp"
 #include "jpeg_hw.hpp"
 #include "model.hpp"
 #include <sail/cvwrapper.h>
@@ -125,6 +126,7 @@ public:
         // raise alarms) and ISC already used the gateway.
         use_gateway_ = !file_source_ &&
                        (cfg_.channel_address.rfind("isc://", 0) == 0 ||
+                        cfg_.channel_address.rfind("gcloud://", 0) == 0 ||
                         cfg_.channel_address.rfind("rtsp://", 0) == 0);
         // A local file decoded directly runs as fast as the VPU allows (a 9s
         // clip finishes in under a second), so playback is paced to the file's
@@ -704,7 +706,12 @@ public:
                  std::to_string(pre) + " post=" + std::to_string(post));
         // The ring must hold the new pre-roll; rebuild it unless an alarm clip
         // is already in flight (that one keeps the old window).
-        if (!pending_.active && recorder_ && recorder_->running())
+        bool clip_in_flight = false;
+        {
+            std::lock_guard<std::mutex> lk(pending_mu_);
+            clip_in_flight = pending_.active;
+        }
+        if (!clip_in_flight && recorder_ && recorder_->running())
             restart_recorder();
     }
     // Hot config update: the infer thread rebuilds models/ROI between frames,
@@ -890,11 +897,28 @@ private:
     }
     struct PendingVideo {
         bool active = false;
+        // True while one thread owns the finalize (rename + HEVC transcode +
+        // report).  detect() runs on the infer thread, so save_alarm()'s
+        // finalize_video() and the decode loop's finalize_video(false) used to
+        // run concurrently on the same clip: both renamed, both started the
+        // HEVC->H.264 transcode into the same .h264.tmp.mp4 and both reported
+        // the alarm.  That corrupted the MP4 (0:00 in the Web UI) and created
+        // duplicate alarm rows.  Only the owner may touch pending_.
+        bool finalizing = false;
+        // True when the clip is produced asynchronously by sail::Decoder::dump
+        // and therefore has to be finalized by the decode loop's periodic
+        // finalize_video(false).  Ring/worker clips are finalized by the thread
+        // inside save_alarm; the decode loop must never take those over.
+        bool async_pending = false;
+        uint64_t gen = 0;
         std::string tmp_path;
         std::string final_path;
         Json report;
         int64_t ready_ms = 0;
     };
+    std::mutex pending_mu_;
+    std::mutex save_alarm_mu_;
+    uint64_t pending_gen_ = 0;
     void run() {
         started_ms_ = now_ms();
         last_frame_ms_ = 0;
@@ -923,6 +947,41 @@ private:
                s.rfind("rtmp://", 0) == 0 || s.rfind("http://", 0) == 0 ||
                s.rfind("https://", 0) == 0;
     }
+    static bool is_gcloud_source(const std::string& s) {
+        return s.rfind("gcloud://", 0) == 0;
+    }
+    // Resolve a platform address (ISC / 集团安全云平台) to a stream URL.  Raw
+    // stream addresses are returned unchanged.
+    static std::string resolve_platform_source(const std::string& address) {
+        if (address.rfind("isc://", 0) == 0) return IscResolver::resolve(address);
+        if (is_gcloud_source(address)) return GcloudResolver::resolve(address);
+        return address;
+    }
+    // Gateway start for a 集团安全云平台 channel: the platform hands back an
+    // RTSP URL (with a short-lived token) and the gateway/ring path is the
+    // same as a plain RTSP channel.
+    bool start_gcloud_gateway() {
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            last_progress_ms_ = now_ms();
+            try {
+                gateway_bsf_hevc_ = (attempt == 1);
+                std::string url = GcloudResolver::resolve(cfg_.channel_address);
+                log_info(cfg_.task_id + " GCLOUD candidate url=" +
+                         url.substr(0, url.find('?')));
+                if (start_gateway(url)) {
+                    upstream_url_ = url;
+                    return true;
+                }
+                if (upstream_hevc_ != 1) break;
+            } catch (const std::exception& e) {
+                log_warn(cfg_.task_id + " GCLOUD resolve failed: " + e.what());
+                set_stream_error(std::string("GCLOUD: ") + e.what());
+                break;
+            }
+        }
+        gateway_bsf_hevc_ = false;
+        return false;
+    }
     // 1.5s, 3s, 6s, 12s, 24s, 30s for the first failures, then a 2-minute
     // probe: a permanently dead ISC channel must not keep re-initialising the
     // VPU and stealing decode time from healthy channels. Recovery is still
@@ -937,17 +996,21 @@ private:
             sail::Handle handle(0);
             sail::Bmcv bmcv(handle);
             std::string source = cfg_.channel_address;
-            if (source.rfind("isc://", 0) == 0) {
+            if (source.rfind("isc://", 0) == 0 || is_gcloud_source(source)) {
+                const bool isc = source.rfind("isc://", 0) == 0;
                 int isc_retry = 0;
                 while (!stop_) {
                     try {
-                        source = IscResolver::resolve(source);
+                        source = resolve_platform_source(source);
                         isc_retry = 0;
-                        log_info(cfg_.task_id + " ISC resolved to rtsp");
+                        log_info(cfg_.task_id + (isc ? " ISC resolved to rtsp"
+                                                     : " GCLOUD resolved to rtsp"));
                         break;
                     } catch (const std::exception& e) {
-                        log_warn(cfg_.task_id + " ISC retry: " + e.what());
-                        publish_status("ISC 地址解析失败，正在重试...");
+                        log_warn(cfg_.task_id + (isc ? " ISC retry: " : " GCLOUD retry: ") +
+                                 e.what());
+                        publish_status(isc ? "ISC 地址解析失败，正在重试..."
+                                           : "集团安全云平台地址解析失败，正在重试...");
                         int wait = std::min(30000, 2000 << std::min(4, isc_retry));
                         wait += (isc_retry % 5) * 300;
                         ++isc_retry;
@@ -1085,7 +1148,8 @@ private:
             sail::Bmcv bmcv(handle);
             std::string source = cfg_.channel_address;
             const bool isc_source = source.rfind("isc://", 0) == 0;
-            if (!isc_source && !is_stream_source(source) &&
+            const bool gcloud_source = is_gcloud_source(source);
+            if (!isc_source && !gcloud_source && !is_stream_source(source) &&
                 !std::filesystem::exists(source)) {
                 failed_ = true;
                 error_ = "unsupported channel address: " + source;
@@ -1135,7 +1199,8 @@ private:
                         gateway_ok = !source_url_.empty();
                     } else {
                         gateway_ok = isc_source ? start_isc_gateway()
-                                               : start_gateway(source);
+                                               : gcloud_source ? start_gcloud_gateway()
+                                                               : start_gateway(source);
                     }
                     if (!gateway_ok) {
                         ++open_fail_count_;
@@ -1322,7 +1387,8 @@ private:
                             gateway_ok = !source_url_.empty();
                         } else {
                             gateway_ok = isc_source ? start_isc_gateway()
-                                                   : start_gateway(source);
+                                                   : gcloud_source ? start_gcloud_gateway()
+                                                                   : start_gateway(source);
                         }
                         reuse_gateway_ports_ = false;
                         if (!gateway_ok) {
@@ -6203,6 +6269,13 @@ private:
                  std::to_string(r.frames) + " duration_ms=" +
                  std::to_string(r.duration_ms) +
                  " keyframe=" + std::to_string(r.started_keyframe));
+        const int64_t want_ms =
+            static_cast<int64_t>(pre_alarm_seconds_.load() + post) * 1000;
+        if (r.duration_ms * 10 < want_ms * 8) {
+            log_warn(cfg_.task_id + " packet ring clip shorter than configured: " +
+                     std::to_string(r.duration_ms) + "ms of " +
+                     std::to_string(want_ms) + "ms (cold start / short ring)");
+        }
         std::error_code ec;
         if (!std::filesystem::exists(out) ||
             std::filesystem::file_size(out, ec) < 1024) {
@@ -6213,6 +6286,11 @@ private:
     }
     void save_alarm(ModelRuntime& rt, const std::vector<Detection>& dets, int count,
                     sail::BMImage& frame, sail::Bmcv& bmcv) {
+        // One alarm at a time per task.  detect() runs on the infer thread while
+        // /debug/trigger_alarm is handled on the decode thread; both call
+        // save_alarm, so pending_ / the packet-ring request / the shared stamp
+        // must not be touched concurrently.
+        std::lock_guard<std::mutex> alarm_lk(save_alarm_mu_);
         // Capture the trigger instant before image rendering/label HTTP: the
         // alarm image is this frame, so the video window must be centred here
         // (production's 50% backtracking ratio).
@@ -6235,6 +6313,19 @@ private:
         ensure_dir(vid_dir);
         std::string img_path = img_dir + "/" + stamp + ".jpg";
         std::string vid_path = vid_dir + "/" + stamp + ".mp4";
+        // Alarms are stamped to the second.  Two alarms in the same second
+        // (the gate can retrigger, and a second report used to reuse the same
+        // stamp) wrote the same image/clip path; the second clip overwrote the
+        // first while it was still being transcoded, leaving a 0:00 MP4.
+        // Keep the operator-visible stamp but add a suffix on collision.
+        for (int n = 2; n < 100; ++n) {
+            if (!std::filesystem::exists(img_path) &&
+                !std::filesystem::exists(vid_path))
+                break;
+            stamp = stamp_at_ms(alarm_wall_ms) + "_" + std::to_string(n);
+            img_path = img_dir + "/" + stamp + ".jpg";
+            vid_path = vid_dir + "/" + stamp + ".mp4";
+        }
         alarm_render_ = true;
         alarm_image_path_ = img_path;
         // Alarm images follow the source resolution, not the preview cap:
@@ -6276,35 +6367,46 @@ private:
         // VideoRecordSec / VideoRecordPrefix.  pre + post == duration.
         const int pre = pre_alarm_seconds_.load();
         const int post = post_alarm_seconds_.load();
-        if (pending_.active) {
+        bool prev_pending = false;
+        {
+            std::lock_guard<std::mutex> lk(pending_mu_);
+            prev_pending = pending_.active && !pending_.finalizing;
+        }
+        if (prev_pending) {
             // Finalize the previous clip instead of dropping this alarm's
             // video. Rapid multi-algorithm alarms used to get video="" here.
             finalize_video(true);
         }
         std::string tmp_dir = app_.tmp_root + "/" + cfg_.task_id;
         ensure_dir(tmp_dir);
-        pending_.tmp_path = tmp_dir + "/" + stamp + ".mp4";
-        pending_.final_path = vid_path;
-        pending_.report = report;
-        pending_.ready_ms = now_ms() + (post + 1) * 1000LL;
+        std::string tmp_path = tmp_dir + "/" + stamp + ".mp4";
+        {
+            std::lock_guard<std::mutex> lk(pending_mu_);
+            pending_ = PendingVideo{};
+            pending_.gen = ++pending_gen_;
+            pending_.tmp_path = tmp_path;
+            pending_.final_path = vid_path;
+            pending_.report = report;
+            pending_.ready_ms = now_ms() + (post + 1) * 1000LL;
+        }
         int rc = -1;
         bool async_dump = false;
         // Preferred path: timestamped packet ring (libdump4-like). It keeps the
         // original H.264/H.265 packets and centres the clip on the alarm image.
         if (recorder_ && recorder_->running()) {
-            rc = clip_recorder(alarm_wall_ms, post, pending_.tmp_path);
+            rc = clip_recorder(alarm_wall_ms, post, tmp_path);
         }
         // Multi mode: MultiDecoder carries its own per-channel dump ring, so
         // the alarm clip is produced in-process (production has the same
         // in-process recorder).  No helper process and no HTTP video service.
         if (rc != 0 && use_multi_)
-            rc = decode_pool_.dump(group_, slot_, pre, post, pending_.tmp_path);
+            rc = decode_pool_.dump(group_, slot_, pre, post, tmp_path);
         // The box runs with AIDETECT_NO_DUMP=1 to avoid SAIL dump crashes;
         // use the external video service when the packet ring could not
         // produce a file, otherwise HEVC/ISC tasks keep video_path empty.
         if (rc != 0 && std::getenv("AIDETECT_NO_DUMP")) {
             rc = dump_in_worker(upstream_url_.empty() ? source_url_ : upstream_url_,
-                                pre, post, pending_.tmp_path);
+                                pre, post, tmp_path);
         }
         if (rc != 0 && !std::getenv("AIDETECT_NO_DUMP")) {
             if (use_multi_) {
@@ -6312,7 +6414,7 @@ private:
                 std::string vurl = vurl_env ? vurl_env : "10.10.206.68:9071";
                 size_t colon = vurl.rfind(':');
                 if (colon != std::string::npos) {
-                    Json req = {{"url", upstream_url_.empty() ? source_url_ : upstream_url_}, {"out", pending_.tmp_path},
+                    Json req = {{"url", upstream_url_.empty() ? source_url_ : upstream_url_}, {"out", tmp_path},
                                 {"pre", pre}, {"post", post}};
                     auto reply = http_post_raw(vurl.substr(0, colon),
                                                vurl.substr(colon + 1),
@@ -6325,10 +6427,10 @@ private:
                     }
                 }
                 if (rc != 0) {
-                    rc = dump_in_worker(upstream_url_.empty() ? source_url_ : upstream_url_, pre, post, pending_.tmp_path);
+                    rc = dump_in_worker(upstream_url_.empty() ? source_url_ : upstream_url_, pre, post, tmp_path);
                 }
             } else if (decoder_) {
-                rc = decoder_->dump(pre, post, pending_.tmp_path);
+                rc = decoder_->dump(pre, post, tmp_path);
                 // sail::Decoder::dump() starts writing and needs the caller to
                 // keep reading for the post seconds; finalize later, not now.
                 async_dump = (rc == 0);
@@ -6340,11 +6442,22 @@ private:
                  " nodump=" + std::string(std::getenv("AIDETECT_NO_DUMP") ? "1" : "0"));
         if (rc != 0) {
             log_warn(cfg_.task_id + " alarm video failed rc=" + std::to_string(rc));
-            pending_ = PendingVideo{};
+            // Drop only this clip's pending entry (the infer thread's current
+            // one); a debug-triggered clip may already have replaced it.
+            {
+                std::lock_guard<std::mutex> lk(pending_mu_);
+                pending_ = PendingVideo{};
+            }
             if (alarm_cb_) alarm_cb_(cfg_.task_id, report);
             return;
         }
-        pending_.active = true;
+        {
+            std::lock_guard<std::mutex> lk(pending_mu_);
+            pending_.active = true;
+            pending_.async_pending = async_dump;
+            if (async_dump)
+                pending_.ready_ms = now_ms() + (post + 1) * 1000LL;
+        }
         // Only a sail decoder dump is asynchronous and keeps owning the
         // decoder after this call returns; ring/worker clips do not.
         decoder_dump_used_ = async_dump;
@@ -6352,7 +6465,6 @@ private:
             // Ring clip / worker output is already complete: finalize now.
             finalize_video(true);
         } else {
-            pending_.ready_ms = now_ms() + (post + 1) * 1000LL;
             log_info(cfg_.task_id + " decoder dump started, post=" +
                      std::to_string(post) + "s");
         }
@@ -6394,9 +6506,49 @@ private:
     // packet ring copies the camera codec, so HEVC channels produced alarm
     // videos that downloaded fine but showed "format error" in the Web UI.
     // Re-encode only HEVC clips to H.264 with the on-board encoder.
+    // A clip is only usable when libavformat can open it and finds a video
+    // stream with a positive duration.  The concurrent-finalize bug left files
+    // on disk whose moov was garbage (ffmpeg showed Duration 00:00:00, the Web
+    // UI showed 0:00) while the report still carried the path.  Verify before
+    // reporting so a corrupt file is never advertised as the alarm video.
+    static bool mp4_playable(const std::string& path, std::string* why = nullptr) {
+        AVFormatContext* fmt = nullptr;
+        if (avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) != 0) {
+            if (why) *why = "open failed";
+            return false;
+        }
+        bool ok = false;
+        if (avformat_find_stream_info(fmt, nullptr) >= 0) {
+            bool has_video = false;
+            for (unsigned i = 0; i < fmt->nb_streams; ++i) {
+                AVStream* st = fmt->streams[i];
+                if (st && st->codecpar &&
+                    st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
+                    st->codecpar->width > 0 && st->codecpar->height > 0) {
+                    has_video = true;
+                    break;
+                }
+            }
+            const double dur = fmt->duration != AV_NOPTS_VALUE
+                                   ? static_cast<double>(fmt->duration) / AV_TIME_BASE
+                                   : 0.0;
+            ok = has_video && dur > 0.05;
+            if (!ok && why) {
+                *why = std::string(has_video ? "duration=0" : "no video stream") +
+                       " dur=" + std::to_string(dur);
+            }
+        } else if (why) {
+            *why = "stream info failed";
+        }
+        avformat_close_input(&fmt);
+        return ok;
+    }
     bool ensure_browser_mp4(const std::string& path) {
         if (!std::filesystem::exists(path) || !mp4_is_hevc(path)) return true;
-        std::string tmp = path + ".h264.tmp.mp4";
+        // Per-call temp name: a second finalize (debug + infer, or a retry)
+        // must never write the same .h264.tmp.mp4 concurrently.
+        static std::atomic<uint64_t> seq{0};
+        std::string tmp = path + ".h264." + std::to_string(++seq) + ".tmp.mp4";
         std::string log = "/tmp/" + cfg_.task_id + "-transcode.log";
         // Force the software HEVC decoder. With 30 concurrent stream decoders
         // the VPU has no free decode core, and letting ffmpeg pick a BK
@@ -6411,11 +6563,13 @@ private:
                       ? std::filesystem::file_size(tmp, ec)
                       : 0;
         if (rc == 0 && !ec && sz > 1024) {
-            std::filesystem::rename(tmp, path, ec);
-            if (!ec) {
+            std::error_code ec2;
+            std::filesystem::rename(tmp, path, ec2);
+            if (!ec2) {
                 log_info(cfg_.task_id + " alarm video transcoded hevc->h264");
                 return true;
             }
+            ec = ec2;
         }
         std::filesystem::remove(tmp, ec);
         log_warn(cfg_.task_id + " alarm video h264 transcode failed rc=" +
@@ -6423,63 +6577,104 @@ private:
         return false;
     }
     void finalize_video(bool force) {
-        if (!pending_.active) return;
-        if (!force && now_ms() < pending_.ready_ms) return;
+        PendingVideo pv;
+        {
+            std::lock_guard<std::mutex> lk(pending_mu_);
+            if (!pending_.active) return;
+            // One owner per clip.  The decode loop calls this after every read
+            // (force=false) while the infer thread is inside save_alarm
+            // (force=true); without this guard both threads renamed, transcoded
+            // and reported the same clip (corrupt 0:00 MP4 + duplicate alarm
+            // rows, the "no alarm video" seen in the Web UI).
+            if (pending_.finalizing) return;
+            if (!force && (!pending_.async_pending ||
+                           now_ms() < pending_.ready_ms))
+                return;
+            pending_.finalizing = true;
+            pv = pending_;
+        }
+        auto finish = [&](const std::string& video) {
+            if (!video.empty()) pv.report["video"] = video;
+            if (alarm_cb_) alarm_cb_(cfg_.task_id, pv.report);
+            std::lock_guard<std::mutex> lk(pending_mu_);
+            // Only clear the entry this call owns; a newer alarm may already
+            // have replaced pending_ while this clip was transcoding.
+            if (pending_.gen == pv.gen) pending_ = PendingVideo{};
+        };
         bool ok = false;
         {
             std::error_code dec;
-            const auto tsz = std::filesystem::exists(pending_.tmp_path)
-                                 ? static_cast<long long>(std::filesystem::file_size(pending_.tmp_path, dec))
+            const auto tsz = std::filesystem::exists(pv.tmp_path)
+                                 ? static_cast<long long>(std::filesystem::file_size(pv.tmp_path, dec))
                                  : -1LL;
-            log_info(cfg_.task_id + " finalize: tmp=" + pending_.tmp_path +
-                     " size=" + std::to_string(tsz) + " final=" + pending_.final_path);
+            log_info(cfg_.task_id + " finalize: tmp=" + pv.tmp_path +
+                     " size=" + std::to_string(tsz) + " final=" + pv.final_path);
         }
         // The ring writer can publish the file just after request_clip()
         // returns on a busy box; retry briefly before declaring it missing.
         for (int i = 0; i < 30; ++i) {
-            if (std::filesystem::exists(pending_.tmp_path) &&
-                std::filesystem::file_size(pending_.tmp_path) > 1024)
+            if (std::filesystem::exists(pv.tmp_path) &&
+                std::filesystem::file_size(pv.tmp_path) > 1024)
                 break;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
-        if (std::filesystem::exists(pending_.tmp_path) &&
-            std::filesystem::file_size(pending_.tmp_path) > 1024) {
+        if (std::filesystem::exists(pv.tmp_path) &&
+            std::filesystem::file_size(pv.tmp_path) > 1024) {
             // The packet ring already wrote a valid MP4; remuxing it with
             // ffmpeg -c copy can drop packets whose PTS/DTS were rebased, so
             // move/copy the bytes unchanged.
             std::error_code ec;
-            std::filesystem::rename(pending_.tmp_path, pending_.final_path, ec);
+            std::filesystem::rename(pv.tmp_path, pv.final_path, ec);
             if (ec) {
                 ec.clear();
-                std::filesystem::copy_file(pending_.tmp_path, pending_.final_path,
+                std::filesystem::copy_file(pv.tmp_path, pv.final_path,
                                            std::filesystem::copy_options::overwrite_existing,
                                            ec);
-                if (!ec) std::filesystem::remove(pending_.tmp_path, ec);
+                if (!ec) std::filesystem::remove(pv.tmp_path, ec);
             }
-            ok = !ec && std::filesystem::exists(pending_.final_path) &&
-                 std::filesystem::file_size(pending_.final_path) > 1024;
+            ok = !ec && std::filesystem::exists(pv.final_path) &&
+                 std::filesystem::file_size(pv.final_path) > 1024;
             if (!ok) log_warn(cfg_.task_id + " alarm clip move failed: " + ec.message());
-        } else if (std::filesystem::exists(pending_.final_path) &&
-                   std::filesystem::file_size(pending_.final_path) > 1024) {
+        } else if (std::filesystem::exists(pv.final_path) &&
+                   std::filesystem::file_size(pv.final_path) > 1024) {
             // 2026-12-14: the clip was already moved to its final path (a second
             // finalize for the same alarm, e.g. the next save_alarm finalizing a
             // still-pending entry).  The tmp file is gone but the video exists;
             // reporting NO video here is what made other channels lose their
             // alarm videos while the file sat on disk.
             ok = true;
-            log_info(cfg_.task_id + " alarm clip already at " + pending_.final_path);
+            log_info(cfg_.task_id + " alarm clip already at " + pv.final_path);
         } else {
-            log_warn(cfg_.task_id + " dump file missing: " + pending_.tmp_path);
-        }        if (ok) {
-            ensure_browser_mp4(pending_.final_path);
-            pending_.report["video"] = pending_.final_path;
-            std::error_code sec;
-            log_info(cfg_.task_id + " alarm clip ready " + pending_.final_path +
-                     " bytes=" + std::to_string(std::filesystem::file_size(
-                                   pending_.final_path, sec)));
+            log_warn(cfg_.task_id + " dump file missing: " + pv.tmp_path);
         }
-        if (alarm_cb_) alarm_cb_(cfg_.task_id, pending_.report);
-        pending_ = PendingVideo{};
+        std::string reported;
+        if (ok) {
+            ensure_browser_mp4(pv.final_path);
+            std::string why;
+            bool playable = mp4_playable(pv.final_path, &why);
+            if (!playable && mp4_is_hevc(pv.final_path)) {
+                // A failed/partial transcode leaves the HEVC source in place;
+                // try once more before giving up.
+                log_warn(cfg_.task_id + " alarm clip not playable (" + why +
+                         "), retrying transcode");
+                ensure_browser_mp4(pv.final_path);
+                playable = mp4_playable(pv.final_path, &why);
+            }
+            std::error_code sec;
+            if (playable) {
+                reported = pv.final_path;
+                log_info(cfg_.task_id + " alarm clip ready " + pv.final_path +
+                         " bytes=" + std::to_string(std::filesystem::file_size(
+                                       pv.final_path, sec)));
+            } else {
+                // Never advertise a file the browser cannot play (the old
+                // 0:00 clips).  Keep the file for diagnosis and tell the
+                // operator through the log.
+                log_warn(cfg_.task_id + " alarm clip unplayable " + pv.final_path +
+                         " (" + why + "), reporting without video");
+            }
+        }
+        finish(reported);
     }
     struct InferJob {
         std::shared_ptr<sail::BMImage> img;

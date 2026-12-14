@@ -85,7 +85,10 @@ public:
         req_.active = true;
         req_.alarm_ms = alarm_wall_ms;
         req_.out = out;
-        req_.deadline_ms = alarm_wall_ms + 1000LL * (post_ + 12);
+        // The clip is `pre + post` long.  When the ring is still cold the
+        // post-roll is extended by the missing pre-roll (see write trigger in
+        // loop()), so the deadline must cover the whole window plus slack.
+        req_.deadline_ms = alarm_wall_ms + 1000LL * (pre_ + post_ + 12);
         req_.hard_deadline_ms = wall_now_ms() + timeout_ms;
         cv_.notify_all();
         cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms),
@@ -209,16 +212,30 @@ private:
         return static_cast<int64_t>(ts * av_q2d(in.tb) * 1000000.0);
     }
 
-    bool write_clip(const Req& req, const Input& in, ClipResult& res) {
+    bool write_clip(const Req& req, const Input& in, ClipResult& res,
+                    int64_t want_end_ms) {
         int64_t start_ms = req.alarm_ms - pre_ * 1000LL;
-        int64_t end_ms = req.alarm_ms + post_ * 1000LL;
+        int64_t end_ms = want_end_ms > 0 ? want_end_ms
+                                         : req.alarm_ms + post_ * 1000LL;
         if (!ring_.empty()) {
             log_info("ring window alarm_ms=" + std::to_string(req.alarm_ms) +
                      " start_ms=" + std::to_string(start_ms) +
+                     " end_ms=" + std::to_string(end_ms) +
                      " oldest_ms=" + std::to_string(ring_.front().wall_ms) +
                      " newest_ms=" + std::to_string(ring_.back().wall_ms) +
                      " pkts=" + std::to_string(ring_.size()) +
                      " bytes=" + std::to_string(ring_bytes_));
+            // Clamp the requested window to what the ring really holds.  A
+            // cold start (task just started, recorder just restarted, stream
+            // momentarily stalled) used to leave the window outside the ring
+            // and the clip failed with "no packet in window" — no alarm video
+            // at all.  Producing the available part is always better.
+            if (start_ms < ring_.front().wall_ms) start_ms = ring_.front().wall_ms;
+            if (end_ms > ring_.back().wall_ms) end_ms = ring_.back().wall_ms;
+        }
+        if (ring_.empty()) {
+            res.error = "ring empty";
+            return false;
         }
         // Prefer the last keyframe at/before start (production also keeps a
         // keyframe-aligned pre-roll; the clip may be a GOP longer than 10s).
@@ -245,8 +262,16 @@ private:
             else break;
         }
         if (last <= first) {
-            res.error = "no packet in window";
-            return false;
+            // Window collapsed onto a single packet (very short ring or a
+            // stalled stream).  Use the rest of the ring instead of reporting
+            // "no alarm video".
+            if (ring_.size() > 1) {
+                last = static_cast<int>(ring_.size()) - 1;
+            }
+            if (last <= first) {
+                res.error = "no packet in window";
+                return false;
+            }
         }
         // 2026-12-14: never trade the keyframe for a shorter clip.  Starting on a
         // mid-GOP packet produced clips the HEVC decoder cannot open ("could not
@@ -396,10 +421,25 @@ private:
                 {
                     std::lock_guard<std::mutex> lk(req_mu_);
                     if (req_.active && !req_.done) {
-                        // Post-roll complete? write now.
-                        if (wall_ms >= req_.alarm_ms + post_ * 1000LL) {
+                        // Post-roll complete? write now.  When the ring holds
+                        // less than the configured pre-roll (cold start /
+                        // recorder restart) the missing seconds are added to
+                        // the post-roll so the clip still has the configured
+                        // duration (pre+post) and the alarm frame is included.
+                        const int64_t total_ms = (pre_ + post_) * 1000LL;
+                        const int64_t have_pre_ms =
+                            ring_.empty()
+                                ? 0
+                                : std::max<int64_t>(0, req_.alarm_ms -
+                                                           ring_.front().wall_ms);
+                        int64_t need_post_ms = post_ * 1000LL;
+                        if (have_pre_ms < total_ms)
+                            need_post_ms =
+                                std::max(need_post_ms, total_ms - have_pre_ms);
+                        if (wall_ms >= req_.alarm_ms + need_post_ms) {
                             ClipResult res;
-                            write_clip(req_, in, res);
+                            write_clip(req_, in, res,
+                                       req_.alarm_ms + need_post_ms);
                             req_.done = true;
                             req_.ok = res.ok;
                             req_.error = res.error;

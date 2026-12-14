@@ -37,13 +37,16 @@
 #include <boost/asio/connect.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/ssl.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
+#include <boost/beast/ssl.hpp>
 #include <boost/beast/version.hpp>
 
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
+#include <openssl/ssl.h>
 
 #include <nlohmann/json.hpp>
 
@@ -53,6 +56,7 @@ using Json = nlohmann::json;
 namespace beast = boost::beast;
 namespace http = beast::http;
 namespace asio = boost::asio;
+namespace ssl = boost::asio::ssl;
 using tcp = asio::ip::tcp;
 
 // ---------------------------------------------------------------------------
@@ -320,6 +324,7 @@ struct HttpResponse {
 };
 
 struct ParsedUrl {
+    std::string scheme = "http";
     std::string host;
     std::string port = "80";
     std::string target = "/";
@@ -327,12 +332,18 @@ struct ParsedUrl {
 
 inline std::optional<ParsedUrl> parse_http_url(const std::string& url) {
     std::string rest;
-    if (url.rfind("http://", 0) == 0) rest = url.substr(7);
-    else if (url.rfind("https://", 0) == 0) return std::nullopt;  // no TLS client
-    else rest = url;
+    ParsedUrl out;
+    if (url.rfind("http://", 0) == 0) {
+        rest = url.substr(7);
+    } else if (url.rfind("https://", 0) == 0) {
+        rest = url.substr(8);
+        out.scheme = "https";
+        out.port = "443";
+    } else {
+        rest = url;
+    }
     size_t slash = rest.find('/');
     std::string authority = (slash == std::string::npos) ? rest : rest.substr(0, slash);
-    ParsedUrl out;
     out.target = (slash == std::string::npos) ? "/" : rest.substr(slash);
     size_t colon = authority.find(':');
     if (colon == std::string::npos) {
@@ -376,30 +387,58 @@ public:
         try {
             asio::io_context ioc;
             tcp::resolver resolver(ioc);
-            beast::tcp_stream stream(ioc);
             auto const results = resolver.resolve(parsed->host, parsed->port);
-            stream.expires_after(std::chrono::milliseconds(timeout_ms));
-            stream.connect(results);
-            http::request<http::string_body> req{
-                (method == "POST") ? http::verb::post : http::verb::get,
-                parsed->target, 11};
-            req.set(http::field::host, parsed->host);
-            req.set(http::field::user_agent, "aidetect/0.1");
-            req.set(http::field::accept, "application/json");
-            for (auto& kv : headers) req.set(kv.first, kv.second);
-            if (!body.empty()) {
-                req.set(http::field::content_type, "application/json");
-                req.body() = body;
-                req.prepare_payload();
+            auto make_req = [&]() {
+                http::request<http::string_body> req{
+                    (method == "POST") ? http::verb::post : http::verb::get,
+                    parsed->target, 11};
+                req.set(http::field::host, parsed->host);
+                req.set(http::field::user_agent, "aidetect/0.1");
+                req.set(http::field::accept, "application/json");
+                for (auto& kv : headers) req.set(kv.first, kv.second);
+                if (!body.empty()) {
+                    req.set(http::field::content_type, "application/json");
+                    req.body() = body;
+                    req.prepare_payload();
+                }
+                return req;
+            };
+            if (parsed->scheme == "https") {
+                // TLS client: the group security cloud platform documents
+                // https.  Its gateway certificate is not in the box's trust
+                // store, so the handshake is encrypted but not verified (the
+                // same trade-off the app's signed-token API already implies —
+                // no secrets are sent beyond the HMAC signature).
+                ssl::context ctx(ssl::context::tls_client);
+                ctx.set_verify_mode(ssl::verify_none);
+                beast::ssl_stream<beast::tcp_stream> stream(ioc, ctx);
+                SSL_set_tlsext_host_name(stream.native_handle(),
+                                         parsed->host.c_str());
+                stream.next_layer().expires_after(
+                    std::chrono::milliseconds(timeout_ms));
+                stream.next_layer().connect(results);
+                stream.handshake(ssl::stream_base::client);
+                http::write(stream, make_req());
+                beast::flat_buffer buffer;
+                http::response<http::string_body> res;
+                http::read(stream, buffer, res);
+                result.status = res.result_int();
+                result.body = res.body();
+                beast::error_code ec;
+                stream.shutdown(ec);
+            } else {
+                beast::tcp_stream stream(ioc);
+                stream.expires_after(std::chrono::milliseconds(timeout_ms));
+                stream.connect(results);
+                http::write(stream, make_req());
+                beast::flat_buffer buffer;
+                http::response<http::string_body> res;
+                http::read(stream, buffer, res);
+                result.status = res.result_int();
+                result.body = res.body();
+                beast::error_code ec;
+                stream.socket().shutdown(tcp::socket::shutdown_both, ec);
             }
-            http::write(stream, req);
-            beast::flat_buffer buffer;
-            http::response<http::string_body> res;
-            http::read(stream, buffer, res);
-            result.status = res.result_int();
-            result.body = res.body();
-            beast::error_code ec;
-            stream.socket().shutdown(tcp::socket::shutdown_both, ec);
         } catch (const std::exception& e) {
             result.status = -1;
             result.body = e.what();

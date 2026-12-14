@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 112
+iteration: 116
 updated: 2026-12-14
 commit: -
 -->
@@ -10,6 +10,15 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-14 告警视频 0:00/缺失 + 合流占位/任务通道过滤 + 集团安全云平台协议（七十六，v1.4.68）**：
+  ① 告警视频根因是 **infer 线程的 `save_alarm` 与解码线程的 `finalize_video(false)` 并发收尾同一片段**（两次 rename、两次
+  `ffmpeg +faststart` 转码同一 `.h264.tmp.mp4`、两次上报）→ MP4 的 moov 损坏（0:00）+ 重复告警行。已加 finalize 所有权/锁、
+  同秒文件唯一名、包环窗口裁剪+pre 不足补 post、报告前 libavformat 校验可播、500 后按 imgPath 查重再重试。实测 22:28:19
+  测试_1：单次 finalize/转码/上报，DB 1 行，H.264 1920×1080 11.36s，告警图红框红底，前端 `<video>` readyState=4。
+  ② 空合流通道每秒重发 9×“任务未配置”；实时预览“任务通道”只列 status=1 的任务（10s 刷新）。
+  ③ 通道管理新增“集团安全云平台”（用户只填视频 code，如 `11000000021322004804`，地址存 `gcloud://<code>`），
+  后端按手册签名调 `/vic/cms/v1/camera/livestream` 取 `rtspUrl` 后走网关+包环；`/channel/probe` 实测 `1280x720`。
+  ④ 硬性需求复验见 PROGRESS 迭代 116（合流/单路 10fps、蓝→红框、红框告警图、视频时长=配置+关键帧对齐）。
 - **2026-12-14 预览定时发布（七十五，v1.4.64）**：新增固定节拍发布器（`pub_loop`），与解码/渲染解耦，
   tick=`max(100ms, 渲染间隔)`；WS 队列只保留最新帧；只看合流时 4K 直缩 640×360（省一次 8.3MP VPP）。
   实测：1080p/720p/合流 9.9~10.0fps（p50=100、p90≤111、max≤151），4K 测试_3 3.8fps
@@ -48,6 +57,15 @@ commit: -
   解码实测仅 10~17fps，无法 25fps 实时。详见 PROGRESS 迭代 110。
 ## 下一步
 
+- **集团安全云平台**：`集团测试通道`（`gcloud://11000000021322004804`）与已停止的 `集团测试任务` 保留在 206.25 上可手动启动复验；
+  平台默认 `http://117.88.69.250:9193`，APPID/APPKEY 内置默认、可用 `AIDETECT_GCLOUD_HOST/SCHEME/APPID/APPKEY/STREAM/PROTOCOL` 覆盖；
+  其它 code 只要在“海康监控清单/集团已接入监控/集团监控的code”列即可直接填。平台 9193 是明文 HTTP（手册写 HTTPS，客户端两者都支持）。
+- **告警片段对中**：当前片段 = 配置 10s + 关键帧前置（实测 11.36s），告警图因解码/推理排队落在约第 7s（不是正中）。
+  要严格“图前 5s+图后 5s”，需要按任务实测的解码延迟把取窗往后偏（`AIDETECT_ALARM_BIAS_MS` 目前只接受 ≥0，需要允许负数并标定）。
+- **4K/高负载帧率**：本板 4K HEVC 解码 10~17fps（生产同测），两路 4K 同时跑时 1080p HEVC 也会被拖到 3~5fps（`decode gap`）；
+  硬性需求的“源≥10fps 就 10fps”对 4K HEVC 无法保证，需网关转码 1080p@10fps 或子码流。
+- **.NET 告警清理 500**：`ReportAlarmEvent` 插入后 `DeleteSystemAlarmEventAsync` 抛 `ArgumentOutOfRangeException`
+  （`AlarmService.cs:73`），AI 侧已按 imgPath 查重避免重复行；告警“上传失败”状态/旧文件清理仍需 .NET 侧修。
 - **测试_3（4K）已按"清晰优先"固定 4K**（v1.4.60）。剩余工作在上游：请平台侧修复该路 4K 的
   SDP/参数集；否则可改走"网关转 1080p@~10fps 稳定流"或回到 704×576 子码流。
 

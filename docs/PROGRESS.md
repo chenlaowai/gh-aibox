@@ -1,10 +1,32 @@
 <!-- pm:meta
-iteration: 115
+iteration: 116
 updated: 2026-12-14
 commit: -
 -->
 
 # 迭代台账
+
+### 迭代 116 — 2026-12-14 — 告警视频 0:00/缺失根因、合流占位与任务通道过滤、集团安全云平台协议（v1.4.68）
+
+- **目标（用户四条需求）**：① 告警预览前几个告警没有视频；② 空合流通道每个子格显示“任务未配置”、任务通道只列已启动任务；③ 通道管理新增“集团安全云平台”探测协议（只填视频 code）；④ 复验 `docs/开发新需求后都要验证的硬性需求.md`。
+- **① 根因（证据）**：`detect()` 在 infer 线程，`save_alarm()` 的 `finalize_video()` 也在 infer 线程；解码线程每读一帧都调 `finalize_video(false)`，`pending_.ready_ms`（告警+post+1s）一到就进入同一个 `pending_`。两条线程各自 rename、各自启动 `ffmpeg -movflags +faststart` 转码到**同一个** `.h264.tmp.mp4` 并各上报一次：
+  日志 `12:13:21 finalize … size=1478097` → `12:13:24 finalize … size=-1` → `already at`；`ffmpeg: Unable to re-open … .h264.tmp.mp4 for the second pass (faststart)` → 最终文件 286KB、`ffmpeg -i` 报 `Duration 00:00:00.00`（前端 0:00）；同秒还留下两条告警行。
+  另有两类“没视频”：包环太短/刚重启时 `packet ring clip failed: no packet in window / deadline`（13:28、15:23 的 smoking_call），以及 `size=-1` 后仍上报。
+- **① 修复（`src/task.hpp`、`src/alarm_recorder.hpp`、`src/server.hpp`）**：
+  - `PendingVideo` 加 `finalizing/async_pending/gen` 与 `pending_mu_`：`finalize_video` 抢所有权（`finalizing`）后在本线程收尾；`finalize(false)` 只处理 `async_pending`（sail dump），ring/worker 片段由 `save_alarm` 线程独占；上报只发生一次。`save_alarm` 另加 `save_alarm_mu_` 串行（debug 触发在解码线程、真实告警在推理线程）。
+  - 同一秒的告警文件名不再互相覆盖（img/vid 已存在则加 `_2`…）；转码临时文件名带序号。
+  - 包环窗口按环内实际范围裁剪；pre-roll 不足时把缺的秒数补到 post-roll（默认仍是 5+5=10s），clip 短于配置会 WARN。
+  - 上报前用 libavformat 校验 MP4 有视频流且时长>0；不可播则重试转码一次，仍坏就**不**把路径写进 video。
+  - 上报 500 后先 `QueryAlarmPage` 按 taskId+imgPath 查行，已入库就不再重试（.NET 是插入后清理旧文件抛 `ArgumentOutOfRangeException`，`AlarmService.cs:73`）。
+- **② 合流占位/任务通道**：`Aggregator::loop` 对全空组在看客订阅时每秒重发一次“任务未配置”网格（原来只有一次，晚到看客可能空白）；`current-preview` 用 `Task/GetTaskPage` 的 `status==1` 过滤 `任务通道`（合流固定保留），10s 刷新，选中的任务被停用自动切到第一个可用通道。
+- **③ 集团安全云平台**：新增 `src/gcloud.hpp`（`gcloud://<视频code>` 解析、`X-VIC-APP-ID/TIMESTAMP/NONCE/SIGNATURE` 签名 = Base64(HMAC-SHA256(APPKEY, "GET\n路径?查询\nts\nnonce\n\n"))、`GET /vic/cms/v1/camera/livestream?deviceNo=…&streamId=0&outProtocol=3`，取 `data.rtspUrl`、5 分钟缓存、失败复用旧 URL）；`common.hpp` HttpClient 支持 https；`server.hpp /channel/probe` 与 `task.hpp`（run_single/run_multi/重连/`start_gcloud_gateway`）把 `gcloud://` 当平台源解析后走网关+包环。前端通道协议新增“集团安全云平台”(前端值 98，存 0 + `gcloud://code`，同 MP4 方式），只填视频 code。默认平台 `http://117.88.69.250:9193`、APPID/APPKEY 内置默认且可用 `AIDETECT_GCLOUD_*` 覆盖。
+- **验证（206.25 实机，v1.4.68）**：
+  - 告警（22:28:19 测试_1 HEVC）：日志只有一次 `finalize`/`transcode`/`alarm clip ready`，`alarm reported … video=yes`，DB 该时刻**1 行**；`ffmpeg -i` = H.264 1920×1080 **11.36s**；告警图红框+红底“Class3”；从视频抽帧 OSD：0.1s=22:21:37 … 10.8s=22:21:47，告警图 OSD=22:21:44（约 7s 处，见“遗留”）；前端告警详情 `<video>` `readyState=4 duration=11.36` 无 error（Playwright）。
+  - 合流/任务通道：Playwright 截图为合流通道 3 九宫格 9×“任务未配置”；展开任务通道只有 12 个已启动任务（DB 共 55 个，43 个已停止不显示）。
+  - 集团安全云平台：`/channel/probe {"status":"ok","resolution":"1280x720"}`；建通道 `group` 后建任务启动，`task/list` health=ok 1280x720，预览抓帧为会议室画面、OSD 任务名正常；WS 抓帧 1.65s 内首帧；测试后已 stop 该测试任务（16/17 测试通道保留）。
+  - 帧率（WS 15s 内）：all_1 9.83/9.90fps（p50 99~100ms）、测试_1 9.92fps、安全帽检测 9.83fps、14K 9.90fps；**4K HEVC（测试_3）与当时叠加测试任务时 720p HEVC 的 gcloud 任务只有 1~3.5fps**（日志 `decode gap 2~3.5s`、`jpeg truncated`，板子 2×4K HEVC+13 路满载，原有容量问题，见 KNOWN-ISSUES）。
+  - 构建：`cmake --build build/aidetect -j8` → 通过；镜像 `aidetect:v1.4.68`（镜像内 aidetect 运行 12 任务，3 路 ISC connecting 属上游网络）。
+- **遗留/注意**：① 告警图在片段里约 7s（不是正中）：解码/推理排队延迟使“内容时刻”晚于到达时刻约 2s；片段时长=配置 10s+关键帧对齐（11.36s），要严格 5/5 需要按延迟做负数偏置（`AIDETECT_ALARM_BIAS_MS` 目前只允许≥0）。② .NET 的 500 是插入后清理旧文件失败，故“上传失败”状态/清理逻辑仍可能要 .NET 侧修。③ 4K HEVC 解码能力（10~17fps，生产同测）仍在，硬性需求里的 10fps 对 4K 源无法保证。④ 集团平台 9193 是明文 HTTP，文档写 HTTPS；已兼容 https。⑤ 测试任务 `集团测试任务` 已停（可手动启动），通道 `集团测试通道` 保留。
 
 ### 迭代 115 — 2026-12-14 — 预览"只降不升"核对，修掉合流看客把单路缩到 640×360 的回退（v1.4.65）
 

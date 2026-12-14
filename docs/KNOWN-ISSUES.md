@@ -724,3 +724,26 @@ commit: -
 - 已验证安全的部署序列：`docker stop -t 5 aidetect` → `docker cp <bin> aidetect:/app/aidetect`
   → `docker start aidetect`（本轮多次部署均未挂死）。`docker restart` 仍可能因
   D 状态线程卡住（见 KI-069）。
+## 迭代 116 新增
+
+### KI-073 .NET `ReportAlarmEvent` 插入告警行后清理旧文件抛异常（总回 500）
+
+- 现象：`AlarmService.AddAIAlarmEventAsync` 先写行再调 `DeleteSystemAlarmEventAsync`，后者
+  `FileService.Delete` 抛 `ArgumentOutOfRangeException`（`AlarmService.cs:73`），接口返回 500、
+  `report_status` 可能落在“上传失败”，但行已入库。
+- 处理：AI 侧上报 500 后先 `/aibox/api/Alarm/QueryAlarmPage` 按 imgPath 查重，已入库就不再重试；
+  告警不会丢，但“上传失败”标签与旧文件清理要 .NET 侧修（ADR-140）。
+
+### KI-074 告警片段时长 = 配置值 + 关键帧前置；告警图因排队延迟不在正中
+
+- 现象：10s 配置实测 11.36s（从 ≤alarm-pre 的最后一个关键帧起播，HEVC 中途起播不可解码）；
+  解码/推理排队在负载高时约 2s，使“告警图这一帧的内容时刻”比包环里的到达时刻晚约 2s，
+  于是图约在片段第 7s（前多后少）。`AIDETECT_ALARM_BIAS_MS` 目前只接受 ≥0 且默认 0。
+- 处理：待办——按任务实测延迟把取窗往后偏（允许负偏置）或改用帧内容时间对齐；目前片段仍包含
+  告警图且满足“有视频”。
+
+### KI-075 两路 4K HEVC 同时运行时 1080p HEVC 预览也会掉到 3~5fps
+
+- 现象：本板 4K HEVC 解码 10~17fps（生产盒子同测），两路 4K（测试_3/测试_6）解码时 VPU 饱和，
+  日志出现 `decode gap 2~3.5s`、`jpeg truncated`，单通道 10fps 的要求在 4K 源下无法保证。
+- 处理：网关转码 1080p@10fps 或改子码流；见 README 下一步。
