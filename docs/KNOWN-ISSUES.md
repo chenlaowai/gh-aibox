@@ -752,3 +752,10 @@ commit: -
 
 - 现象：红框在、无告警事件；`alarm gate model=… gap_ms=86400000 left_ms=0` 持续出现。
 - 处理：见 ADR-144；重启后验证 `grep -c "alarm gate open"` > 0 且 DB 新行有 video_path。
+
+### KI-077 36 路超载 → dmabuf 1850 触发资源看门狗，重启后 VPU 卡死全黑（需整机重启）
+
+- 现象：36 任务持续约 1 小时后 dmabuf 从 ~1060 跳涨到 1850（硬限 1500），资源看门狗 `_exit(1)`；
+  进程重启后 `bmvpu_dec_create failed`/`Failed to open codec`/`PPS id out of range` 持续，全部任务 connecting（黑屏）。
+- 处理：把压测任务停掉（DB status=2）+ sysrq-b 重启；10 个原始任务恢复。长期稳定 ≤28 任务（dmabuf≈780）；
+  36 任务仅短时压测。监控记录见 `docs/STRESS_TEST.md` 第 6 节（2026-12-15 11:55）。

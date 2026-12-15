@@ -80,3 +80,19 @@
 - 解码 588.7fps / **32.4 路 1080p@25 等效**（1440p 16.5fps、1080p 20.1fps、720p 15.8fps、4K 15.3fps），
   load 8.4、进程 CPU 50.7%、TPU 32%、RSS 1.40GB、温度 53/61℃；告警继续按各算法上报间隔自动产生。
 - 监测服务保持 enabled/active；`stress_monitor.jsonl` 持续增长，后续读数按第 3 节方法查看。
+
+## 6. 2026-12-15 11:55 超载事故：36 任务把 dmabuf 推到硬限 → 进程重启后 VPU 卡死 → 全黑
+
+- 11:54:48 日志 `resource: dmabuf=1454 above recycle threshold 1350 but viewers are active; waiting for idle`；
+  11:55:18 `resource watchdog: dmabuf=1850 rss_mb=1525 (stalled=0), restarting process` → 11:55:21 `hard exit`；
+  11:56:22 又出现 `VPU hung reported by a decoder; recycling process to free VPU channels`（进程再次退出）。
+- 重启后 VPU 驱动异常：`bmvpu_dec_create failed` / `Failed to open codec` / `PPS id out of range` 持续刷屏，
+  36 个任务全部 `connecting`（TPU=0，解码器打不开）→ 前端全黑。**需整机 sysrq 重启才能清 VPU**（ADR-102）。
+- 处理：把 26 个 `集团压测任务_*` 在 DB 置为 status=2（`stop_stress_tasks.py`）→ sysrq-b 重启 → 10 个原始任务
+  全部恢复 ok（8×2560x1440 + 1×1920x1080 + 1×3840x2160），预览实测 all_1 9.75fps、单通道 10.00fps，
+  `Failed to open codec` 归零。之后保持 10 任务正常运行；压测任务保留在 DB（停止态），要再压可用
+  `start_stress.py <n>` 分批拉起（建议 ≤28 任务）。
+- 结论修正：36 任务不是“dmabuf 平台化”能长期稳定——11:30 后曾有 ~20 分钟平台期（~1060），但 11:50 后再次
+  上涨并在 11:54~11:55 跳到 1850 触发硬限。**36 路只能作为短时压测；长期稳定请 ≤28 任务**（28 任务时
+  dmabuf≈780、1080p 仍 25fps、解码≈28~30 等效）。当时画面出现噪点/绿块与超载时解码错误
+  （PPS/参考帧缺失、VPP 未完成、JPEG 截断丢弃）一致，正常负载（如当前 10 任务）不会出现。

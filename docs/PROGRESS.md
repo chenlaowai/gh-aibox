@@ -3599,3 +3599,12 @@ commit: -
 - 算法扩容：4 个压测任务各加 2 个算法（抽烟打电话检测 + 人员聚集）→ 116 个算法-任务实例，热更新不重启；
   TPU 24%→32~42%，解码基本不变（568~574fps），CPU/温度不变 → 推理侧约 2~3 倍余量，瓶颈仍是 VPU 解码。
 - 结论与监测方式见 `docs/STRESS_TEST.md`（第 4 节）；监测 systemd 服务继续每小时 60 行写入。
+
+### 迭代 118 事故修正 — 36 任务 11:55 dmabuf=1850 触发硬限，重启后 VPU 卡死全黑（12:09 已恢复）
+
+- 11:54:48 dmabuf=1454（>recycle 1350，看客在线未回收）；11:55:18 dmabuf=1850 rss=1525 (stalled=0) → 看门狗重启；
+  11:56:22 `VPU hung reported by a decoder` 二次退出；重启后 `bmvpu_dec_create failed`/`Failed to open codec`/
+  `PPS id out of range` 持续，36 任务全 connecting（黑屏、TPU=0）。
+- 处理：26 个压测任务 DB status=2 → sysrq-b 重启；10 个原始任务全部恢复 ok，预览 all_1 9.75fps / 单通道 10.00fps，
+  无 decoder 打开失败。**36 任务仅作短时压测；长期稳定 ≤28 任务**（28 任务 dmabuf≈780、1080p≈25fps）。
+- 详见 `docs/STRESS_TEST.md` 第 6 节。
