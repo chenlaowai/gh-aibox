@@ -1,10 +1,38 @@
 <!-- pm:meta
-iteration: 117
+iteration: 118
 updated: 2026-12-15
 commit: -
 -->
 
 # 迭代台账
+
+### 迭代 118 — 2026-12-15 — 36 任务压力测试 + 长时监测 + 看门狗 gcloud 地址解析（v1.4.70）
+
+- **告警门控修复（迭代 117，v1.4.69 已推）**：`last_alarm_ms=0` 是“从未告警”，但 `now_ms()` 是开机毫秒，
+  `now - 0 >= report_gap` 在开机 < 间隔时恒 false；多数算法 86400s → 重启后 24h 无告警（红框照旧）。
+  已把 0 显式当从未告警；重启后 10:17 起 10 任务自动产生 14 条告警并入库（`alarm reported … video=yes`）。
+  教训：debug trigger 绕门控，必须等真实目标自动触发并查 DB。
+- **v1.4.70 改动**：`Task` 的 frame watchdog 重启网关时把 `gcloud://` 当成 ffmpeg 地址（`Protocol not found`、
+  `gateway start failed`）；补 `gcloud_src ? start_gcloud_gateway()`（其余路径早已 resolve）。
+- **压力测试（详见 `docs/STRESS_TEST.md`）**：保留现有 10 个有画面任务，用集团安全云平台 code 建 26 个
+  通道/任务补满 36 槽位，每任务 3 算法（共 108 个算法-任务实例）。先用 `gcloud_pull_test.py` 预检 95 个
+  在线 code（68 个空闲），替换 11 个 `504 device stream is ont online` 的离线 code。
+  - 分段实测（60s 采样）：10 任务≈17 等效 1080p@25；16→20；22→20；28→28~30；36→27~29 等效，
+    峰值观测 ~31 等效 ≈ 官方 32 路 1080p@25（1.5~1.6 Gpix/s）。
+  - 1080p 流在 28 任务内仍 24.7~25fps；36 任务时 17~19fps；1440p 8 路 25fps、17 路 13~15fps；
+    2 路 4K HEVC 14~18fps；部分 720p 平台流本身 ~10fps。
+  - 算法并发：108 实例时 TPU 仅 10~26%，推理不是瓶颈；瓶颈是 VPU 解码与 CPU（36 任务 docker CPU 575~711%/800%）。
+  - 编码：36 路解码同时，h264_bm 1080p@25 合成黑帧：4 路 29fps/路、8 路 17.9、12 路 12.5 →
+    聚合 ≈6 路 1080p@25 等效（官方 12 路应是空载）。
+  - **稳定性**：36 任务 dmabuf≈1000（默认软限），v1.4.69 曾到 1139+stalled 触发资源看门狗 → 进程退出时
+    卡在 D 状态 → PID1 僵尸、需整机重启；28 任务 dmabuf≈780 更稳。
+- **长时监测**：206.25 上 `aidetect_stress_monitor.service`（systemd enabled，60s 采样 →
+  `/home/linaro/stress_monitor.jsonl`，16MB 轮转，token 由容器 secret 现签）；辅助脚本
+  `box_status.py`/`mon_summary.py`/`stress_analyze.py`/`start_stress.py`/`ai_stop_stress.py`。
+- **验证命令**：`python3 /home/linaro/stress_analyze.py /home/linaro/stress_monitor.jsonl | tail -20`；
+  `curl -H "Authorization: Bearer $(cat /home/linaro/tok.txt)" http://127.0.0.1:9000/task/list`；
+  `ffprobe` 抽检告警视频；`docker logs aidetect | grep -E "resource watchdog|frame watchdog"`。
+- **当前状态**：36 个任务全部运行（35 ok + 1 connecting），每任务 3 算法；监控服务已启用。
 
 ### 迭代 117 — 2026-12-15 — 重启后“有红框无告警事件”：上报间隔的 0 哨兵按开机时间比较（v1.4.69）
 

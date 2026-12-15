@@ -647,8 +647,11 @@ public:
                         last_progress_ms_ = now;
                         const bool isc_src =
                             cfg_.channel_address.rfind("isc://", 0) == 0;
+                        const bool gcloud_src =
+                            is_gcloud_source(cfg_.channel_address);
                         bool ok = isc_src ? start_isc_gateway()
-                                          : start_gateway(cfg_.channel_address);
+                                          : gcloud_src ? start_gcloud_gateway()
+                                                       : start_gateway(cfg_.channel_address);
                         log_info(cfg_.task_id + " frame watchdog: gateway " +
                                  (ok ? "started to unblock decoder"
                                      : "start failed (upstream refused?), will retry") +

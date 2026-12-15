@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 117
+iteration: 118
 updated: 2026-12-15
 commit: -
 -->
@@ -10,7 +10,15 @@ commit: -
 
 ## 当前状态
 
-- **2026-12-15 重启后有红框无告警事件（七十七，v1.4.69）**：根因是告警门控把 `last_alarm_ms=0` 当成开机时刻
+
+- **2026-12-15 36 任务压力测试 + 长时监测（七十八，v1.4.70）**：用集团安全云平台 code 补满 36 个任务槽位（现有 10 + 26，
+  每任务 3 算法 = 108 个算法-任务实例）。实测解码上限 ≈ 30~31 路 1080p@25 等效（官方 32 路），1080p 源在 28 任务内
+  保持 25fps、36 任务掉到 17~19fps；1440p 8 路 25fps、17 路 13~15fps；4K HEVC 仅 2 路 14~18fps；算法侧 TPU 10~26%
+  不是瓶颈，瓶颈是 VPU 解码与 CPU（36 任务 docker CPU 575~711%/800%）。36 任务 dmabuf≈1000 触到资源看门狗软限，
+  v1.4.69 实测曾因 36 路超载 + 任务 starving 触发看门狗、进程退出卡 D 状态导致 PID1 僵尸需整机重启（28 任务 dmabuf≈780 更稳）。
+  编码：36 路解码同时 h264_bm 1080p@25 约 6 路等效（4 路=29fps/路，12 路=12.5fps/路）。已装 systemd 监测服务
+  `aidetect_stress_monitor.service`（60s 采样到 /home/linaro/stress_monitor.jsonl），明细见 docs/STRESS_TEST.md。
+  另修 frame watchdog 重启网关时把 gcloud:// 直接喂给 ffmpeg 的 bug。- **2026-12-15 重启后有红框无告警事件（七十七，v1.4.69）**：根因是告警门控把 `last_alarm_ms=0` 当成开机时刻
   （`now_ms()` 是 `steady_clock` 开机毫秒），`now - 0 >= report_gap` 在开机时间 < 间隔时恒 false；多数任务算法
   `最小上报间隔=86400s`，盒子一重启这些算法 24h 不告警（60s/180s 的也要等开机相应时间）。debug trigger 直接调
   save_alarm 不走门控，所以上一轮没发现。已把 0 显式当“从未告警”；重启后 10:17 起 10 个任务自动产生告警并入库
@@ -56,7 +64,15 @@ commit: -
 
 ## 当前状态
 
-- **2026-12-14 测试_3 固定 4K（七十二，v1.4.60）**：按"清晰优先"执行，ISC 不再跨 streamType 回退
+
+- **2026-12-15 36 任务压力测试 + 长时监测（七十八，v1.4.70）**：用集团安全云平台 code 补满 36 个任务槽位（现有 10 + 26，
+  每任务 3 算法 = 108 个算法-任务实例）。实测解码上限 ≈ 30~31 路 1080p@25 等效（官方 32 路），1080p 源在 28 任务内
+  保持 25fps、36 任务掉到 17~19fps；1440p 8 路 25fps、17 路 13~15fps；4K HEVC 仅 2 路 14~18fps；算法侧 TPU 10~26%
+  不是瓶颈，瓶颈是 VPU 解码与 CPU（36 任务 docker CPU 575~711%/800%）。36 任务 dmabuf≈1000 触到资源看门狗软限，
+  v1.4.69 实测曾因 36 路超载 + 任务 starving 触发看门狗、进程退出卡 D 状态导致 PID1 僵尸需整机重启（28 任务 dmabuf≈780 更稳）。
+  编码：36 路解码同时 h264_bm 1080p@25 约 6 路等效（4 路=29fps/路，12 路=12.5fps/路）。已装 systemd 监测服务
+  `aidetect_stress_monitor.service`（60s 采样到 /home/linaro/stress_monitor.jsonl），明细见 docs/STRESS_TEST.md。
+  另修 frame watchdog 重启网关时把 gcloud:// 直接喂给 ffmpeg 的 bug。- **2026-12-14 测试_3 固定 4K（七十二，v1.4.60）**：按"清晰优先"执行，ISC 不再跨 streamType 回退
   （`AIDETECT_ISC_STREAM_FALLBACK=1` 可恢复旧行为），4K 打不开时保持重连而不是静默降成 704×576。
   验证：重启后 `resolution=3840x2160`、`decoder opened shape=1,3,2160,3840`。
   仍存在上游问题：平台这路 4K HEVC 常缺参数集（`PPS id out of range`）导致解不出帧，且本板 4K HEVC
