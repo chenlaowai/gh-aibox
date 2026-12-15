@@ -747,3 +747,8 @@ commit: -
 - 现象：本板 4K HEVC 解码 10~17fps（生产盒子同测），两路 4K（测试_3/测试_6）解码时 VPU 饱和，
   日志出现 `decode gap 2~3.5s`、`jpeg truncated`，单通道 10fps 的要求在 4K 源下无法保证。
 - 处理：网关转码 1080p@10fps 或改子码流；见 README 下一步。
+
+### KI-076 告警门控 0 哨兵 / 重启后 24h 无告警（v1.4.69 已修）
+
+- 现象：红框在、无告警事件；`alarm gate model=… gap_ms=86400000 left_ms=0` 持续出现。
+- 处理：见 ADR-144；重启后验证 `grep -c "alarm gate open"` > 0 且 DB 新行有 video_path。

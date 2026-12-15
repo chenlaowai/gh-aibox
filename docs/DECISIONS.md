@@ -2190,3 +2190,13 @@ commit: -
   `current-preview` 用 `Task/GetTaskPage` 的 `status==1` 过滤“任务通道”（合流固定保留），10s 刷新，
   选中项被停用自动切到第一个可用通道；查询失败时保守显示全部。
 - 代价：空组合流看客会多收 1Hz 的黑底占位图（约 65KB/s）；任务状态有最多 10s 的显示延迟。
+
+### ADR-144 告警门控的时间哨兵不能用 0 当“开机时刻”（now_ms 是 steady_clock）
+
+- 日期：2026-12-15（迭代 117，v1.4.69）
+- 背景：`ModelRuntime::last_alarm_ms` 初值 0 = “从未告警”，但门控写 `now - rt.last_alarm_ms >= report_gap`；
+  `now_ms()` 是 `steady_clock`（开机毫秒），开机 < report_gap 时恒 false。多数算法 `最小上报间隔=86400s`，
+  盒子重启后 24h 内所有这类算法都不告警（红框照常）。v1.4.68 部署重启暴露；debug trigger 绕过门控所以上一轮没测出。
+- 决定：`rt.last_alarm_ms == 0` 显式视为 `INT64_MAX`（从未告警）；`next_report_ms == 0` 的特判保留。其它门控语义不变
+  （`report_gap = max(task_gap, algo_gap)`，algo=0 走任务级分钟间隔/每目标只报一次）。
+- 代价：无；新增约定：steady_clock 的时间戳字段若用 0 作哨兵，比较前必须显式处理。重启后首轮告警会立刻发（符合预期）。

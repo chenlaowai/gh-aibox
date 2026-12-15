@@ -1,10 +1,31 @@
 <!-- pm:meta
-iteration: 116
-updated: 2026-12-14
+iteration: 117
+updated: 2026-12-15
 commit: -
 -->
 
 # 迭代台账
+
+### 迭代 117 — 2026-12-15 — 重启后“有红框无告警事件”：上报间隔的 0 哨兵按开机时间比较（v1.4.69）
+
+- **现象（用户报）**：206.25 上“安全帽检测”等任务一直有告警红框，但从 12-14 22:28 后**没有任何告警事件**；上一版正常。
+- **根因**：`now_ms()` 是 `steady_clock`（**开机毫秒**），`ModelRuntime::last_alarm_ms` 初值 0 表示“从未告警”，但门控写成
+  `now - rt.last_alarm_ms >= report_gap` —— 于是开机时间 < 上报间隔时恒为 false。多数任务算法 `最小上报间隔=86400s`（24h）
+  （`report gate … algo_sec=86400000 task_sec=60000`），**盒子一重启，这些算法 24 小时内全部不告警**；60s/180s 的算法也要等开机
+  60s/180s。v1.4.68 部署触发了两次整机重启（uptime 清零）而暴露。debug trigger 直接调 `save_alarm` 不走门控，所以上一轮验证
+  没发现（见“教训”）。日志证据：`docker logs aidetect | grep -c "alarm gate model"` = 1557，`grep -c "alarm gate open"` = 12h 内 **0**；
+  `alarm gate model=boat_life_jacket gap_ms=86400000 left_ms=0` 持续出现。
+- **修复（`src/task.hpp` `update_alarm`）**：`rt.last_alarm_ms == 0` 显式视为 `INT64_MAX`（从未告警）再参与比较；`next_report_ms == 0`
+  的既有特判保留。其余门控语义不变（`report_gap=max(task_gap, algo_gap)`，algo=0 走任务级分钟间隔/每目标只报一次）。
+- **验证（206.25，v1.4.69）**：重启后 10:17 起 10 个运行任务**自动**产生告警（无需 debug trigger）：日志
+  `alarm gate open model=… → ALARM model=… → alarm clip ready → alarm reported … video=yes` 14 条；DB `tb_alarm` 新增 10+ 行，
+  `video_path` 均有值（例 10:17:12 5109cfc1 vest、10:17:13 5519321d boat_life_jacket、10:17:32/34/37 b062eeab 三算法），
+  片段 `ffmpeg -i` = H.264 2560×1440 8.4~10.4s（冷启动/重环时按 ADR-141 补 post）；`grep -c "alarm gate open"` > 0。
+  复验命令：`docker logs aidetect --since 10m | grep -E "alarm gate open|ALARM model|alarm reported"`；
+  `sqlite3 (ro) select alarm_time,img_path,video_path from tb_alarm order by alarm_time desc limit 10`。
+- **教训**：上一轮把“硬性需求”的告警上报间隔用日志参数验证，没验证**真实自动告警**；`/debug/trigger_alarm` 绕过门控，不能作为
+  “上报间隔生效”的证据。今后告警门控改动必须在**重启后**等真实目标自动触发一次并查 DB。已在
+  `docs/开发新需求后都要验证的硬性需求.md` 追加“重启后自动告警”验证点。
 
 ### 迭代 116 — 2026-12-14 — 告警视频 0:00/缺失根因、合流占位与任务通道过滤、集团安全云平台协议（v1.4.68）
 

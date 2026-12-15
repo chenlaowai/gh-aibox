@@ -3581,12 +3581,21 @@ private:
             if (report_gap <= 0) report_gap = task_gap;
             const bool gate_open =
                 rt.next_report_ms == 0 || now >= rt.next_report_ms;
+            // `now` is steady_clock (ms since boot), so last_alarm_ms == 0 means
+            // "never alarmed in this process", NOT "alarmed at boot time".
+            // Comparing `now - 0 >= report_gap` suppressed every alarm whose
+            // report interval is longer than the current uptime: after a reboot
+            // a task with 最小上报间隔=86400s produced red boxes but no alarm
+            // event for 24 hours (user report 2026-12-15, v1.4.68).  Treat the
+            // sentinel explicitly.
+            const int64_t since_alarm =
+                rt.last_alarm_ms == 0 ? std::numeric_limits<int64_t>::max()
+                                      : now - rt.last_alarm_ms;
             bool alarm_due = false;
             if (rt.config.has_repeat_param && rt.config.repeat_sec <= 0) {
-                alarm_due = gate_open && !st.alarmed &&
-                            now - rt.last_alarm_ms >= task_gap;
+                alarm_due = gate_open && !st.alarmed && since_alarm >= task_gap;
             } else {
-                alarm_due = gate_open && now - rt.last_alarm_ms >= report_gap;
+                alarm_due = gate_open && since_alarm >= report_gap;
             }
             if (!alarm_due && rt.confirmed && now - rt.last_log_ms > 5000) {
                 rt.last_log_ms = now;

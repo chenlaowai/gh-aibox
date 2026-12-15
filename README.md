@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 116
-updated: 2026-12-14
+iteration: 117
+updated: 2026-12-15
 commit: -
 -->
 
@@ -10,6 +10,12 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-15 重启后有红框无告警事件（七十七，v1.4.69）**：根因是告警门控把 `last_alarm_ms=0` 当成开机时刻
+  （`now_ms()` 是 `steady_clock` 开机毫秒），`now - 0 >= report_gap` 在开机时间 < 间隔时恒 false；多数任务算法
+  `最小上报间隔=86400s`，盒子一重启这些算法 24h 不告警（60s/180s 的也要等开机相应时间）。debug trigger 直接调
+  save_alarm 不走门控，所以上一轮没发现。已把 0 显式当“从未告警”；重启后 10:17 起 10 个任务自动产生告警并入库
+  （`alarm reported ... video=yes`，DB video_path 有值，片段 H.264 2560×1440 8.4~10.4s）。教训：告警门控改动必须
+  在重启后等真实目标自动触发一次并查 DB。
 - **2026-12-14 告警视频 0:00/缺失 + 合流占位/任务通道过滤 + 集团安全云平台协议（七十六，v1.4.68）**：
   ① 告警视频根因是 **infer 线程的 `save_alarm` 与解码线程的 `finalize_video(false)` 并发收尾同一片段**（两次 rename、两次
   `ffmpeg +faststart` 转码同一 `.h264.tmp.mp4`、两次上报）→ MP4 的 moov 损坏（0:00）+ 重复告警行。已加 finalize 所有权/锁、
