@@ -759,3 +759,15 @@ commit: -
   进程重启后 `bmvpu_dec_create failed`/`Failed to open codec`/`PPS id out of range` 持续，全部任务 connecting（黑屏）。
 - 处理：把压测任务停掉（DB status=2）+ sysrq-b 重启；10 个原始任务恢复。长期稳定 ≤28 任务（dmabuf≈780）；
   36 任务仅短时压测。监控记录见 `docs/STRESS_TEST.md` 第 6 节（2026-12-15 11:55）。
+
+### KI-078 集团安全云平台流间歇性 504 `device stream is ont online` / 断流（非 code 永久失效）
+
+- 现象：2026-12-15 13:58~14:00 一次性批量启动多个 gcloud 任务时，平台 RTSP 对大量 code 返回
+  `OPTIONS failed: 504 device stream is ont online`，任务停在 connecting；同一 code 稍后（14:15~14:22）
+  用 ffmpeg 单独拉流又能解出画面（6s 149~153 帧，多数 ≈25fps；部分 720p 源本身 ~10fps），说明是平台/设备
+  在线状态的间歇性，不是 code 永久失效。任务_07 的 02942 在 14:19 的 2s 拉流通过、14:22 的 6s 拉流 0 帧。
+- 处理：任务侧由 frame watchdog 自动重连（`gateway start failed` → 退避重试）；批量同时启动容易撞上平台
+  504 波峰，建议分批（每次 3~5 个、间隔 20~30s），启动后看 `/task/list` 的 health。必要时用
+  `/home/linaro/fix_20_codes.py`（test-and-replace）逐个换 code。
+- 记录：2026-12-15 逐码复核 20 个未启动压测任务：15 个当前 code 有画面，5 个换成验证通过的 code
+  （04→01763、06→01764、11→01765、16→05088、07→05593），任务保持停止；详见 PROGRESS 迭代 119。
