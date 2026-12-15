@@ -1,11 +1,31 @@
 <!-- pm:meta
-iteration: 120
+iteration: 121
 updated: 2026-12-15
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 121 — 2026-12-15 — KI-079 修复：告警片段收尾（转码+上报）移出推理线程（v1.4.71）
+
+- **背景**：4K HEVC 告警片段 `ensure_browser_mp4()` 软件 HEVC 解码 + h264_bm 转码在推理线程同步执行
+  （实测 108~110s），期间该任务不产生检测结果，预览 5s age 过滤后全部框消失（KI-079）。
+- **改动（`src/task.hpp`）**：`save_alarm()` 在 ring/worker 片段完成后不再同步 `finalize_video(true)`，而是把
+  `PendingVideo` 移入**每任务一个后台 finalize 线程**的队列（`finalize_thread_` + `finalize_mu_/cv_` +
+  `enqueue_finalize()/finalize_loop()/run_finalize()`），由后台按序执行 rename + 转码 + 可播校验 + 上报；
+  异步 `sail::Decoder::dump` 路径仍由 decode 线程 `finalize_video(false)` 处理（decoder 所有权不变）；
+  `join()` 在退出前排空队列并 join（停任务不丢告警上报，转码慢时停止会等它跑完）。
+- **构建/部署**：`deploy_image.sh v1.4.71`（`IMAGE_OK v1.4.71`），整机重启运行 v1.4.71。
+- **验证（集团压测任务_08，4K 02940，af502b14，18 任务运行）**：
+  - 15:41:14 `alarm clip rc=0` + `finalize: tmp=...`（后台开始转码）→ 15:43:01 `alarm video transcoded hevc->h264`
+    + `alarm reported ... video=yes`，**转码 107s**；
+  - 转码期间检测持续：`base people deep=1 boxes=5~8` 在 15:41:16/21/26/32/37/44/49/54/59、15:42:04/10/25/30/40/46/56
+    连续输出（日志 5s 限频），15:41:59 `preview dets=8 persons=6 age=580`（age<5s）；15:41:58 截屏（`/home/linaro/k079_0.jpg`）
+    画面有人形/告警框；
+  - 15:41:44 第二个告警入队，15:43:01 前一个转码完立即开始下一个（队列保序）；
+  - 修复前同场景 14:49:48 finalize → 14:51:38 转码完，期间 `preview dets=0 persons=0 age=12118→72382`（检测停滞 ~110s）。
+- **附带**：重启后 18 任务 dmabuf 从 ~1250 回落到 **502**，证明 dmabuf 由 aidetect 进程持有、进程/容器重启即可释放
+  （整机重启只在 VPU 卡死/PID1 僵尸时需要）。
 ### 迭代 120 — 2026-12-15 — 超载时“画面时间越走越慢/降负载后快进”机制确认 + task_08 人形框间歇消失定位（仅分析，无代码改动）
 
 - **现象 1（用户报）**：27 路有画面任务时画面卡顿、画面里的 OSD 时间相对现实越走越慢；减到 18 路后画面“快进”追到实时并保持。

@@ -522,6 +522,7 @@ public:
             return;
         }
         running_ = true;
+        finalize_thread_ = std::thread([this] { finalize_loop(); });
         infer_thread_ = std::thread([this] { infer_loop(); });
         preview_thread_ = std::thread([this] { preview_loop(); });
         pub_thread_ = std::thread([this] { pub_loop(); });
@@ -739,6 +740,12 @@ public:
         if (preview_thread_.joinable()) preview_thread_.join();
         infer_cv_.notify_all();
         if (infer_thread_.joinable()) infer_thread_.join();
+        {
+            std::lock_guard<std::mutex> lk(finalize_mu_);
+            finalize_quit_ = true;
+        }
+        finalize_cv_.notify_all();
+        if (finalize_thread_.joinable()) finalize_thread_.join();
         if (status_thread_.joinable()) status_thread_.join();
         running_ = false;
     }
@@ -6474,8 +6481,19 @@ private:
         // decoder after this call returns; ring/worker clips do not.
         decoder_dump_used_ = async_dump;
         if (!async_dump) {
-            // Ring clip / worker output is already complete: finalize now.
-            finalize_video(true);
+            // Ring clip / worker output is already complete.  Do NOT transcode
+            // and report on the inference thread: a 4K HEVC clip takes ~110 s
+            // (software HEVC decode + h264_bm) on this box, which blocked
+            // detection for that whole time and hid every preview box
+            // (KI-079, 2026-12-15).  Hand the clip to the background
+            // finalizer and let the inference thread continue immediately.
+            PendingVideo pv;
+            {
+                std::lock_guard<std::mutex> lk(pending_mu_);
+                pv = pending_;
+                pending_ = PendingVideo{};
+            }
+            enqueue_finalize(std::move(pv));
         } else {
             log_info(cfg_.task_id + " decoder dump started, post=" +
                      std::to_string(post) + "s");
@@ -6605,6 +6623,43 @@ private:
             pending_.finalizing = true;
             pv = pending_;
         }
+        run_finalize(std::move(pv));
+    }
+    // Background finalize queue (KI-079): ring/worker clips are complete when
+    // save_alarm() returns, so their rename + HEVC->H.264 transcode + report
+    // runs here, one clip at a time per task, without blocking detection.
+    // Async sail-decoder dumps stay on the decode-thread path (they own the
+    // decoder until pending_.ready_ms).
+    void enqueue_finalize(PendingVideo pv) {
+        {
+            std::lock_guard<std::mutex> lk(finalize_mu_);
+            finalize_q_.push_back(std::move(pv));
+        }
+        finalize_cv_.notify_one();
+    }
+    void finalize_loop() {
+        while (true) {
+            PendingVideo pv;
+            {
+                std::unique_lock<std::mutex> lk(finalize_mu_);
+                finalize_cv_.wait(lk, [this] {
+                    return finalize_quit_ || !finalize_q_.empty();
+                });
+                if (finalize_q_.empty()) {
+                    if (finalize_quit_) break;
+                    continue;
+                }
+                pv = std::move(finalize_q_.front());
+                finalize_q_.pop_front();
+            }
+            try {
+                run_finalize(std::move(pv));
+            } catch (const std::exception& e) {
+                log_error(cfg_.task_id + " finalize worker: " + e.what());
+            }
+        }
+    }
+    void run_finalize(PendingVideo pv) {
         auto finish = [&](const std::string& video) {
             if (!video.empty()) pv.report["video"] = video;
             if (alarm_cb_) alarm_cb_(cfg_.task_id, pv.report);
@@ -6720,7 +6775,12 @@ private:
     bool no_preview_ = false;
     std::vector<std::unique_ptr<ModelRuntime>> models_;
     std::thread thread_;
+    std::thread finalize_thread_;
     std::thread infer_thread_;
+    std::mutex finalize_mu_;
+    std::condition_variable finalize_cv_;
+    std::deque<PendingVideo> finalize_q_;
+    bool finalize_quit_ = false;
     std::mutex infer_mu_;
     std::condition_variable infer_cv_;
     // Pooled inference input buffers (see process_frame).  A fresh BMImage per
