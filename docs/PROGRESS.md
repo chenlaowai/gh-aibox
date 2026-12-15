@@ -1,11 +1,41 @@
 <!-- pm:meta
-iteration: 121
+iteration: 122
 updated: 2026-12-15
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 122 — 2026-12-15 — 设备性能瓶颈提示：AI 容量接口 + 任务页/编辑页/启动提示（v1.4.72/v1.4.73）
+
+- **需求**：用户在增加任务数或每任务算法数时，如果会接近/超过盒子硬件能力，弹出非阻塞提示（不限制配置）。
+- **AI 侧（`src/server.hpp` + `src/task.hpp`）**：新增 `GET /capacity/estimate`（v1.4.72；`AIDETECT_DEBUG` 无关，
+  与 `/get_occupancy` 同一 JWT 校验，CORS 已支持）：
+  - 当前指标：`tasks_running/tasks_ok`、`decode_units`（按分辨率折算 1080p@25 等效，容量 `AIDETECT_CAP_DECODE_EQ`=32；
+    实测 fps≤12 的低帧率源按 10fps 计，`decode_ratio` 只用 health=ok 的任务）、`decoded_fps`、`algo_instances`
+    （运行任务 models 总数，含 people 底座）、`tpu/cpu/mem/memory`（SDK occupancy）、`load1`、`dmabuf`（fd 计数）、`rss_mb`。
+  - 预测参数：`add_tasks`（按 1920×1080@25 计，可用 `add_width/add_height/add_fps` 覆盖）、`add_algos`
+    （按当前每实例 TPU 斜率 × 300/detect_interval_ms 折算）、`detect_interval_ms`。响应 `level`（ok/warn/critical）、
+    `reasons`（中文原因）、`metrics`、`proposal{level,reasons,metrics}`、`thresholds`。
+  - 阈值（均可用 env 覆盖）：解码 85%/95%、decode_ratio 0.90/0.80、TPU 75/85%、CPU 80/90%、load 6.0/7.5（8 核）、
+    dmabuf 1000/1300、RSS 1600/1900MB、BM 内存 70/85%。
+  - `Task::status()` 增加 `fps`（2 秒滚动解码帧率；初版用“启动以来平均”在重启后误报 decode shortfall，v1.4.73 改为滚动窗口）
+    与 `detectMs`。
+- **Web 侧（`web/src/services/aiTask.ts` + `task-management/Index.vue` + `AddOrEdit.vue`）**：直连 AI 9000
+  端口（本地 token 与 .NET 登录 token 同密钥，已有 CORS）新增 `fetchAiCapacity`；任务页右上显示负载摘要标签
+  （`解码 21.1/32 等效 · 算法实例 78 · TPU 32% · 内存 605MB · dmabuf 492`，10s 刷新）；编辑/新增页顶部显示
+  当前负载 + 预估超阈值时的 `n-alert`（变黄/红）；保存/启动前再查一次，warn/critical 时弹 naive-ui 确认框
+  “仍要保存/仍要启动 / 取消”（不拦截配置，仅在取消时中止）。
+- **验证（v1.4.73 部署后，18 任务运行）**：
+  - `curl /capacity/estimate`：`level=ok`、`decode_units=21.09/32`（65.9%）、`decode_ratio=0.99`、`algo_instances=78`、
+    `tpu=28%`、`dmabuf=493`；`?add_tasks=1&add_algos=0` → proposal ok（22.09，69%）；`?add_tasks=10&add_algos=40`
+    → proposal critical（31.4/32，98%，“已超过硬件解码能力”）。
+  - Playwright（`ui_capacity_check.js`，存储态用 .NET 同密钥 token）：任务页标签、编辑页“当前设备负载”行均出现；
+    路由 mock warn 后编辑页 `n-alert` 显示“解码需求 28.0/32.0 等效（87.5%），接近硬件解码上限…”；点击任务“启动”
+    弹确认框（取消/仍要启动）并点取消不改变状态；截图 `.work/ui_capacity_list.png` / `ui_capacity_alert.png` /
+    `ui_capacity_dialog.png`；无控制台报错（首版误删 `compactStreamError` import 已修）。
+  - 部署：`deploy_image.sh v1.4.72` → 重启验证；改滚动 fps 后 `v1.4.73` 再部署重启；`deploy_web.sh` 两次（首次 import 修复）。
+- **当前状态**：v1.4.73 + 新 web dist 已上线；18 任务运行（含 `集团压测任务_08`）；dmabuf≈493。
 ### 迭代 121 — 2026-12-15 — KI-079 修复：告警片段收尾（转码+上报）移出推理线程（v1.4.71）
 
 - **背景**：4K HEVC 告警片段 `ensure_browser_mp4()` 软件 HEVC 解码 + h264_bm 转码在推理线程同步执行

@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 121
+iteration: 122
 updated: 2026-12-15
 commit: -
 -->
@@ -10,6 +10,11 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-15 设备性能瓶颈提示（八十二，v1.4.72/v1.4.73）**：AI 新增 `GET /capacity/estimate`（解码等效/TPU/CPU/load/dmabuf/RSS
+  的当前值与 ok/warn/critical 分级，支持 `add_tasks/add_algos/detect_interval_ms` 预测）；任务页右上显示负载标签（10s 刷新）、
+  编辑/新增页显示当前负载并在预估超阈值时 `n-alert` 提示、保存与启动前弹“仍要保存/仍要启动”确认框（不限制配置）。
+  验证：18 任务时 `decode_units=21.09/32`、`decode_ratio=0.99`、`tpu=28%`、`dmabuf=493`；`add_tasks=10&add_algos=40` 预估 critical（98%）；
+  Playwright 验证标签/告警/确认框与截图见 PROGRESS 迭代 122。另修 `Task::status()` 的 fps 为 2s 滚动窗口（避免重启后误报）。
 - **2026-12-15 KI-079 修复：告警片段转码不再阻塞推理线程（八十一，v1.4.71）**：`save_alarm()` 把 ring/worker 告警片段交给
   每任务后台 finalize 线程（转码+上报+可播校验），推理线程立即继续检测；异步 sail dump 仍走 decode 线程。
   验证：集团压测任务_08（4K）15:41:14 开始 finalize → 15:43:01 转码完（107s），期间 `base people boxes=5~8` 持续输出、
@@ -83,6 +88,11 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-15 设备性能瓶颈提示（八十二，v1.4.72/v1.4.73）**：AI 新增 `GET /capacity/estimate`（解码等效/TPU/CPU/load/dmabuf/RSS
+  的当前值与 ok/warn/critical 分级，支持 `add_tasks/add_algos/detect_interval_ms` 预测）；任务页右上显示负载标签（10s 刷新）、
+  编辑/新增页显示当前负载并在预估超阈值时 `n-alert` 提示、保存与启动前弹“仍要保存/仍要启动”确认框（不限制配置）。
+  验证：18 任务时 `decode_units=21.09/32`、`decode_ratio=0.99`、`tpu=28%`、`dmabuf=493`；`add_tasks=10&add_algos=40` 预估 critical（98%）；
+  Playwright 验证标签/告警/确认框与截图见 PROGRESS 迭代 122。另修 `Task::status()` 的 fps 为 2s 滚动窗口（避免重启后误报）。
 - **2026-12-15 KI-079 修复：告警片段转码不再阻塞推理线程（八十一，v1.4.71）**：`save_alarm()` 把 ring/worker 告警片段交给
   每任务后台 finalize 线程（转码+上报+可播校验），推理线程立即继续检测；异步 sail dump 仍走 decode 线程。
   验证：集团压测任务_08（4K）15:41:14 开始 finalize → 15:43:01 转码完（107s），期间 `base people boxes=5~8` 持续输出、

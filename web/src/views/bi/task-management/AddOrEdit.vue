@@ -5,7 +5,7 @@ import { useLoading, useNaiveForm } from '@/hooks'
 import { useResponsiveHeight } from '@/hooks/useResponsiveHeight'
 import CardHeader from '@/components/common/CardHeader.vue'
 import { useAuthStore } from '@/store/auth'
-import { triggerAiTaskReload } from '@/services/aiTask'
+import { capacitySummary, capacityWarning, fetchAiCapacity, triggerAiTaskReload, type AiCapacity } from '@/services/aiTask'
 import AlgoConfigCards from './AlgoConfigCards.vue'
 
 const route = useRoute()
@@ -51,6 +51,66 @@ const formModel = ref<TaskForm>({
 
 const selectedAlgoIds = ref<string[]>([]) // 选中的算法ID数组（用于界面绑定）
 const algoConfigRef = ref<InstanceType<typeof AlgoConfigCards> | null>(null)
+
+// 2026-12-15 (v1.4.72) 设备性能瓶颈提示：AI 进程容量接口（不拦截保存，只提示）。
+const capacity = ref<AiCapacity | null>(null)
+let capacityTimer: ReturnType<typeof setTimeout> | null = null
+const originalAlgoCount = computed(() => (taskDetail.value?.taskAlgoResult || []).length)
+
+function collectAlgoRequests(): API.TaskAlgoRequest[] {
+  try {
+    return (algoConfigRef.value?.collect?.() || []) as API.TaskAlgoRequest[]
+  }
+  catch {
+    return []
+  }
+}
+
+function pickDetectInterval(): number {
+  try {
+    for (const a of collectAlgoRequests()) {
+      for (const c of (a.valueConfig || [])) {
+        if (c.code === 'detect_interval_ms' && Number(c.configValue) > 0)
+          return Number(c.configValue)
+      }
+    }
+  }
+  catch {}
+  return 300
+}
+
+function estimateParams() {
+  const selected = selectedAlgoIds.value || []
+  if (isEditMode.value) {
+    return {
+      add_tasks: 0,
+      add_algos: selected.length - originalAlgoCount.value,
+      detect_interval_ms: pickDetectInterval(),
+    }
+  }
+  return {
+    add_tasks: 1,
+    // 选中的每个算法 1 个模型实例 + 人员底座 1 个（与 aidetect models 列表一致）
+    add_algos: selected.length + (selected.length > 0 ? 1 : 0),
+    detect_interval_ms: pickDetectInterval(),
+  }
+}
+
+async function refreshCapacity() {
+  const cap = await fetchAiCapacity(authStore.rawAccessToken, estimateParams())
+  if (cap)
+    capacity.value = cap
+}
+
+function scheduleCapacity() {
+  if (capacityTimer)
+    clearTimeout(capacityTimer)
+  capacityTimer = setTimeout(() => { void refreshCapacity() }, 600)
+}
+
+const capWarn = computed(() => capacityWarning(capacity.value))
+const capSummaryText = computed(() => capacitySummary(capacity.value))
+watch(selectedAlgoIds, () => { scheduleCapacity() }, { deep: true })
 
 // 表单验证规则
 const rules = {
@@ -103,7 +163,11 @@ async function initFormData() {
     }
     finally {
       endLoading()
+      scheduleCapacity()
     }
+  }
+  else {
+    scheduleCapacity()
   }
 }
 
@@ -118,6 +182,29 @@ async function handleSave() {
   try {
     await validate()
     startLoading()
+    // 2026-12-15 (v1.4.72): 保存前按“变更后”的负载预检，超过阈值弹提示但允许继续。
+    try {
+      const nextCap = await fetchAiCapacity(authStore.rawAccessToken, estimateParams())
+      if (nextCap)
+        capacity.value = nextCap
+      const warn = capacityWarning(nextCap)
+      if (warn.level !== 'ok') {
+        const go = await new Promise<boolean>((resolve) => {
+          window.$dialog.warning({
+            title: warn.level === 'critical' ? '保存后预计超过硬件能力' : '保存后接近硬件性能上限',
+            content: `${warn.reasons.join('；') || '当前配置已接近硬件性能瓶颈'}。仍可以保存，但运行后可能变卡、掉帧或告警延迟。`,
+            positiveText: '仍要保存',
+            negativeText: '取消',
+            onPositiveClick: () => resolve(true),
+            onNegativeClick: () => resolve(false),
+            onClose: () => resolve(false),
+          })
+        })
+        if (!go)
+          return
+      }
+    }
+    catch {}
     // 任务级时间参数不再由用户编辑：只保留参数配置里的全局上报间隔/视频时长，
     // 其余按生产蓝框倒计时逻辑内部固定。
     try {
@@ -204,6 +291,18 @@ onMounted(async () => {
           返回
         </n-button>
       </template>
+      <n-alert
+        v-if="capWarn.level !== 'ok'"
+        :type="capWarn.level === 'critical' ? 'error' : 'warning'"
+        :title="capWarn.level === 'critical' ? '当前配置预计超过设备硬件能力' : '当前配置接近设备硬件能力上限'"
+        closable
+        class="mb-2"
+      >
+        {{ capWarn.reasons.join('；') }}。仍可继续保存，但运行后可能变卡、掉帧或告警延迟。
+      </n-alert>
+      <div v-if="capSummaryText" class="mb-2 text-12px text-gray-500">
+        当前设备负载：{{ capSummaryText }}
+      </div>
       <n-form
         ref="formRef"
         :model="formModel"

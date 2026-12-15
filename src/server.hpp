@@ -874,6 +874,287 @@ public:
 
     Json scheduler_stats() { return model_.stats(); }
 
+    // 2026-12-15 (v1.4.72): equipment-load estimate for the Web UI warning.
+    // The UI calls this when the user adds algorithms / saves a task / starts
+    // a task.  It never limits anything: it reports the current load and (with
+    // add_tasks / add_algos) the projected load, each graded ok/warn/critical.
+    // Sources: running tasks' status (resolution, fps, models), the SDK
+    // occupancy (tpu/cpu/mem), the process's dmabuf fds / RSS and /proc/loadavg.
+    // Decode demand is normalized to 1080p@25 equivalents (capacity 32.0);
+    // the inference projection scales the current TPU% by the added model
+    // instances (the per-instance slope is measured from the running config).
+    Json capacity_estimate(const std::map<std::string, std::string>& query) {
+        auto qnum = [&](const char* key, double dflt, double lo, double hi) {
+            auto it = query.find(key);
+            if (it == query.end()) return dflt;
+            double v = dflt;
+            try {
+                v = std::stod(it->second);
+            } catch (...) {
+                return dflt;
+            }
+            return std::max(lo, std::min(hi, v));
+        };
+        auto envnum = [](const char* key, double dflt) {
+            const char* e = std::getenv(key);
+            if (!e || !*e) return dflt;
+            try {
+                return std::stod(e);
+            } catch (...) {
+                return dflt;
+            }
+        };
+        const double add_tasks = qnum("add_tasks", 0, -64, 64);
+        const double add_algos = qnum("add_algos", 0, -512, 1024);
+        const double detect_ms = qnum("detect_interval_ms", 300, 50, 5000);
+        const double add_w = qnum("add_width", 1920, 16, 8192);
+        const double add_h = qnum("add_height", 1080, 16, 8192);
+        const double add_fps = qnum("add_fps", 25, 1, 60);
+
+        const double cap = envnum("AIDETECT_CAP_DECODE_EQ", 32.0);
+        const double pct_warn = envnum("AIDETECT_CAP_DECODE_WARN_PCT", 85.0);
+        const double pct_crit = envnum("AIDETECT_CAP_DECODE_CRIT_PCT", 95.0);
+        const double ratio_warn = envnum("AIDETECT_CAP_RATIO_WARN", 0.90);
+        const double ratio_crit = envnum("AIDETECT_CAP_RATIO_CRIT", 0.80);
+        const double tpu_warn = envnum("AIDETECT_CAP_TPU_WARN", 75.0);
+        const double tpu_crit = envnum("AIDETECT_CAP_TPU_CRIT", 85.0);
+        const double cpu_warn = envnum("AIDETECT_CAP_CPU_WARN", 80.0);
+        const double cpu_crit = envnum("AIDETECT_CAP_CPU_CRIT", 90.0);
+        const double load_warn = envnum("AIDETECT_CAP_LOAD_WARN", 6.0);
+        const double load_crit = envnum("AIDETECT_CAP_LOAD_CRIT", 7.5);
+        const double dma_warn = envnum("AIDETECT_CAP_DMABUF_WARN", 1000.0);
+        const double dma_crit = envnum("AIDETECT_CAP_DMABUF_CRIT", 1300.0);
+        const double rss_warn = envnum("AIDETECT_CAP_RSS_WARN_MB", 1600.0);
+        const double rss_crit = envnum("AIDETECT_CAP_RSS_CRIT_MB", 1900.0);
+        const double bm_warn = envnum("AIDETECT_CAP_BMEM_WARN", 70.0);
+        const double bm_crit = envnum("AIDETECT_CAP_BMEM_CRIT", 85.0);
+
+        double units = 0.0, pix_sum = 0.0, ratio_num = 0.0, decoded_fps = 0.0;
+        int tasks_running = 0, tasks_ok = 0, algo_instances = 0;
+        std::vector<std::shared_ptr<Task>> ts;
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            for (auto& kv : tasks_) ts.push_back(kv.second);
+        }
+        for (auto& t : ts) {
+            if (!t) continue;
+            Json s = t->status();
+            ++tasks_running;
+            const std::string health = s.value("health", std::string());
+            if (health == "ok") ++tasks_ok;
+            if (s.contains("models") && s["models"].is_array())
+                algo_instances += static_cast<int>(s["models"].size());
+            double w = 0.0, h = 0.0;
+            const std::string res = s.value("resolution", std::string());
+            const size_t x = res.find('x');
+            if (x != std::string::npos) {
+                try {
+                    w = std::stod(res.substr(0, x));
+                    h = std::stod(res.substr(x + 1));
+                } catch (...) {
+                }
+            }
+            const bool known = w > 0 && h > 0;
+            const double fps = s.value("fps", 0.0);
+            // Sources that really run at ~10 fps (many group-cloud 720p relays)
+            // are not a decode shortfall: a measured fps <= 12 counts as a
+            // 10 fps source (0.4 of the 25 fps demand) instead of 25 fps.
+            const double src_fps = (health == "ok" && fps > 0.0 && fps <= 12.0) ? 10.0 : 25.0;
+            if (known) {
+                units += (w * h) / (1920.0 * 1080.0) * (src_fps / 25.0);
+                if (health == "ok") {
+                    const double ratio =
+                        fps > 12.0 ? std::min(1.0, fps / 25.0) : 1.0;
+                    pix_sum += w * h;
+                    ratio_num += w * h * ratio;
+                }
+            }
+            if (health == "ok") decoded_fps += fps;
+        }
+        const double decode_ratio = pix_sum > 0.0 ? ratio_num / pix_sum : 1.0;
+
+        Json occ = get_occupancy();
+        const double tpu = occ.value("tpu", 0);
+        const double cpu = occ.value("cpu", 0);
+        const double mem = occ.value("mem", 0);
+        const double bm_mem = occ.value("memory", 0);
+        int dmabuf = 0;
+        try {
+            for (auto& e : std::filesystem::directory_iterator("/proc/self/fd")) {
+                std::error_code ec;
+                auto tgt = std::filesystem::read_symlink(e.path(), ec);
+                if (!ec && tgt.string().find("dmabuf") != std::string::npos) ++dmabuf;
+            }
+        } catch (...) {
+        }
+        long rss_mb = 0;
+        {
+            std::ifstream st("/proc/self/status");
+            std::string line;
+            while (std::getline(st, line)) {
+                if (line.rfind("VmRSS:", 0) == 0) {
+                    rss_mb = std::atol(line.c_str() + 6) / 1024;
+                    break;
+                }
+            }
+        }
+        double load1 = 0.0;
+        {
+            std::ifstream lf("/proc/loadavg");
+            lf >> load1;
+        }
+
+        // Grade one metric set: 0 ok / 1 warn / 2 critical + human reasons.
+        auto grade = [&](double units_v, double ratio_v, double tpu_v, double cpu_v,
+                         double load_v, double dma_v, double rss_v, double bm_v,
+                         Json& reasons) {
+            int lvl = 0;
+            auto put = [&](int l, const std::string& msg) {
+                lvl = std::max(lvl, l);
+                reasons.push_back(msg);
+            };
+            auto one = [](double v) {
+                std::ostringstream o;
+                o.setf(std::ios::fixed);
+                o.precision(1);
+                o << v;
+                return o.str();
+            };
+            const double pct = cap > 0 ? units_v / cap * 100.0 : 0.0;
+            if (pct >= pct_crit)
+                put(2, "解码需求 " + one(units_v) + "/" + one(cap) +
+                           " 等效（" + one(pct) + "%），已超过硬件解码能力");
+            else if (pct >= pct_warn)
+                put(1, "解码需求 " + one(units_v) + "/" + one(cap) +
+                           " 等效（" + one(pct) + "%），接近硬件解码上限");
+            if (ratio_v <= ratio_crit)
+                put(2, "实测解码帧率只有标称源的 " + one(ratio_v * 100.0) +
+                           "%，解码已经跟不上");
+            else if (ratio_v < ratio_warn)
+                put(1, "实测解码帧率只有标称源的 " + one(ratio_v * 100.0) +
+                           "%，继续加任务会掉帧");
+            if (tpu_v >= tpu_crit)
+                put(2, "TPU 占用 " + one(tpu_v) + "%（≥" + one(tpu_crit) +
+                           "%），推理算力已接近上限");
+            else if (tpu_v >= tpu_warn)
+                put(1, "TPU 占用 " + one(tpu_v) + "%（≥" + one(tpu_warn) +
+                           "%），推理算力开始紧张");
+            if (cpu_v >= cpu_crit)
+                put(2, "CPU 占用 " + one(cpu_v) + "%，已接近满载");
+            else if (cpu_v >= cpu_warn)
+                put(1, "CPU 占用 " + one(cpu_v) + "%，负载偏高");
+            if (load_v >= load_crit)
+                put(2, "系统负载 " + one(load_v) + "（8 核），已过载");
+            else if (load_v >= load_warn)
+                put(1, "系统负载 " + one(load_v) + "，接近 8 核满载");
+            if (dma_v >= dma_crit)
+                put(2, "dmabuf 句柄 " + one(dma_v) + "（≥" + one(dma_crit) +
+                           "），看门狗将回收进程并可能卡住 VPU");
+            else if (dma_v >= dma_warn)
+                put(1, "dmabuf 句柄 " + one(dma_v) + "（软限 " + one(dma_warn) +
+                           " / 硬限 1500），长时间运行会触发看门狗");
+            if (rss_v >= rss_crit)
+                put(2, "进程内存 " + one(rss_v) + "MB（看门狗 2000MB）");
+            else if (rss_v >= rss_warn)
+                put(1, "进程内存 " + one(rss_v) + "MB，接近看门狗上限");
+            if (bm_v >= bm_crit)
+                put(2, "BM 内存占用 " + one(bm_v) + "%");
+            else if (bm_v >= bm_warn)
+                put(1, "BM 内存占用 " + one(bm_v) + "%");
+            return lvl;
+        };
+        auto level_name = [](int l) {
+            return l >= 2 ? std::string("critical")
+                          : (l >= 1 ? std::string("warn") : std::string("ok"));
+        };
+
+        Json now_reasons = Json::array();
+        const int now_level = grade(units, decode_ratio, tpu, cpu, load1, dmabuf,
+                                    rss_mb, bm_mem, now_reasons);
+        Json out;
+        out["status"] = "ok";
+        out["level"] = level_name(now_level);
+        out["reasons"] = now_reasons;
+        auto round2 = [](double v) { return std::round(v * 100.0) / 100.0; };
+        out["metrics"] = {{"tasks_running", tasks_running},
+                          {"tasks_ok", tasks_ok},
+                          {"decode_units", round2(units)},
+                          {"decode_capacity", cap},
+                          {"decode_pct", round2(cap > 0 ? units / cap * 100.0 : 0)},
+                          {"decoded_fps", round2(decoded_fps)},
+                          {"decode_ratio", round2(decode_ratio)},
+                          {"algo_instances", algo_instances},
+                          {"tpu", tpu},
+                          {"cpu", cpu},
+                          {"mem", mem},
+                          {"memory", bm_mem},
+                          {"load1", round2(load1)},
+                          {"dmabuf", dmabuf},
+                          {"rss_mb", rss_mb}};
+        out["thresholds"] = {{"decode_units", cap},
+                             {"decode_pct_warn", pct_warn},
+                             {"decode_pct_crit", pct_crit},
+                             {"ratio_warn", ratio_warn},
+                             {"ratio_crit", ratio_crit},
+                             {"tpu_warn", tpu_warn},
+                             {"tpu_crit", tpu_crit},
+                             {"cpu_warn", cpu_warn},
+                             {"cpu_crit", cpu_crit},
+                             {"load_warn", load_warn},
+                             {"load_crit", load_crit},
+                             {"dmabuf_warn", dma_warn},
+                             {"dmabuf_crit", dma_crit},
+                             {"rss_warn_mb", rss_warn},
+                             {"rss_crit_mb", rss_crit},
+                             {"bmem_warn", bm_warn},
+                             {"bmem_crit", bm_crit}};
+        if (add_tasks != 0.0 || add_algos != 0.0) {
+            // Decode projection: a new task is assumed to decode at add_w x
+            // add_h @ add_fps (the UI cannot probe before saving; 1080p@25 is
+            // the default).  decode_ratio is unchanged (no history yet).
+            const double p_units =
+                std::max(0.0, units + add_tasks *
+                                        (add_w * add_h / (1920.0 * 1080.0)) *
+                                        (add_fps / 25.0));
+            // Inference projection: per-instance TPU slope measured on this box
+            // from the running configuration, scaled by the requested cadence.
+            double slope = algo_instances > 0 ? tpu / algo_instances : 0.25;
+            slope = std::max(0.05, std::min(2.0, slope));
+            const double p_tpu =
+                std::max(0.0, tpu + add_algos * slope * (300.0 / detect_ms));
+            const double per_task_cpu = tasks_running > 0 ? cpu / tasks_running : 6.0;
+            const double per_algo_cpu =
+                algo_instances > 0 ? cpu / algo_instances * 0.5 : 0.3;
+            const double p_cpu =
+                std::max(0.0, cpu + add_tasks * per_task_cpu + add_algos * per_algo_cpu);
+            const double per_task_load =
+                tasks_running > 0 ? load1 / tasks_running : 0.35;
+            const double p_load = std::max(0.0, load1 + add_tasks * per_task_load);
+            const double per_task_dma =
+                tasks_running > 0 ? double(dmabuf) / tasks_running : 28.0;
+            const double p_dma = std::max(0.0, dmabuf + add_tasks * per_task_dma);
+            Json p_reasons = Json::array();
+            const int p_level = grade(p_units, decode_ratio, p_tpu, p_cpu, p_load,
+                                      p_dma, rss_mb, bm_mem, p_reasons);
+            out["proposal"] = {
+                {"add_tasks", add_tasks},
+                {"add_algos", add_algos},
+                {"detect_interval_ms", detect_ms},
+                {"level", level_name(p_level)},
+                {"reasons", p_reasons},
+                {"metrics",
+                 {{"decode_units", round2(p_units)},
+                  {"decode_capacity", cap},
+                  {"decode_pct", round2(cap > 0 ? p_units / cap * 100.0 : 0)},
+                  {"tpu", round2(p_tpu)},
+                  {"cpu", round2(p_cpu)},
+                  {"load1", round2(p_load)},
+                  {"dmabuf", static_cast<int>(std::llround(p_dma))},
+                  {"algo_instances",
+                   static_cast<int>(std::llround(algo_instances + add_algos))}}}};
+        }
+        return out;
+    }
     // Graceful global teardown (used by the resource watchdog before the
     // process exits).  Closing every decoder sends RTSP TEARDOWN so the
     // upstream ISC session table is released; an abrupt _exit left the stale
@@ -1632,6 +1913,8 @@ private:
                 resp = algorithm_catalog();
             } else if (target.path == "/get_occupancy") {
                 resp = get_occupancy();
+            } else if (target.path == "/capacity/estimate") {
+                resp = manager_.capacity_estimate(target.query);
             } else if (target.path == "/task/start" && req.method() == http::verb::post) {
                 std::string task_id = body_json.value("taskId", "");
                 if (task_id.empty()) {

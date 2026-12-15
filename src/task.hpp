@@ -522,6 +522,7 @@ public:
             return;
         }
         running_ = true;
+        task_start_ms_.store(now_ms());
         finalize_thread_ = std::thread([this] { finalize_loop(); });
         infer_thread_ = std::thread([this] { infer_loop(); });
         preview_thread_ = std::thread([this] { preview_loop(); });
@@ -811,6 +812,19 @@ public:
         j["singleMs"] = dbg_single_ms_.load();
         j["trackMs"] = dbg_track_ms_.load();
         j["gapMs"] = dbg_gap_ms_.load();
+        // 2026-12-15 (v1.4.72): capacity estimation for the Web UI warning.
+        // Average decoded fps since the Task started and the effective detect
+        // cadence; the capacity endpoint normalizes fps against the 25 fps
+        // source and reports the cadence of the new algorithms.
+        {
+            const int64_t elapsed = now_ms() - task_start_ms_.load();
+            const double fps_avg = elapsed > 500
+                ? static_cast<double>(frames_total_.load()) * 1000.0 / elapsed
+                : 0.0;
+            const double recent = fps_recent_.load();
+            j["fps"] = std::round((recent > 0.0 ? recent : fps_avg) * 100.0) / 100.0;
+            j["detectMs"] = detect_min_interval_ms_;
+        }
         return j;
     }
 private:
@@ -4044,6 +4058,24 @@ private:
         last_frame_ms_ = frame_ts;
         queued_frame_ms_ = frame_ts;
         current_frame_ms_ = frame_ts;
+        // 2026-12-15 (v1.4.72): rolling decoded-fps window (2 s) for the
+        // capacity estimate.  The average since start is skewed by connection
+        // time and made the UI show a false "decode shortfall" right after a
+        // restart; the rolling value reflects the current decode rate.
+        {
+            const int64_t w0 = fps_win_ts_.load();
+            if (w0 == 0) {
+                fps_win_ts_.store(frame_ts);
+                fps_win_frames_.store(frames_total_.load());
+            } else if (frame_ts - w0 >= 2000) {
+                const uint64_t f = frames_total_.load();
+                fps_recent_.store(
+                    static_cast<double>(f - fps_win_frames_.load()) * 1000.0 /
+                    static_cast<double>(frame_ts - w0));
+                fps_win_ts_.store(frame_ts);
+                fps_win_frames_.store(f);
+            }
+        }
         if (need_recover_status_.exchange(false)) {
             // Frames are flowing again.  Production resumes the picture without
             // an OSD card; drawing "监控视频流已恢复" here produced the black
@@ -6923,6 +6955,10 @@ private:
     // slow channel can be attributed to decode cadence, tile render, single
     // render or status-card generation without attaching a profiler.
     std::atomic<uint64_t> frames_total_{0};
+    std::atomic<int64_t> task_start_ms_{0};  // capacity: average decoded fps base
+    std::atomic<int64_t> fps_win_ts_{0};     // capacity: rolling fps window start
+    std::atomic<uint64_t> fps_win_frames_{0};
+    std::atomic<double> fps_recent_{0.0};
     std::atomic<uint64_t> status_cards_{0};
     std::atomic<uint64_t> tile_renders_{0};
     std::atomic<uint64_t> single_renders_{0};

@@ -139,3 +139,104 @@ export async function triggerAiTaskReload(taskId: string, token: string): Promis
     clearTimeout(timer)
   }
 }
+
+// ---------------------------------------------------------------------------
+// 2026-12-15 (v1.4.72) 设备负载/性能瓶颈提示（不走 .NET，直连 AI 9000 端口）。
+// 只在用户新增/编辑任务、启动任务时读取；不限制配置，只做告警提示。
+// ---------------------------------------------------------------------------
+export interface AiCapacityMetrics {
+  tasks_running?: number
+  tasks_ok?: number
+  decode_units?: number
+  decode_capacity?: number
+  decode_pct?: number
+  decoded_fps?: number
+  decode_ratio?: number
+  algo_instances?: number
+  tpu?: number
+  cpu?: number
+  mem?: number
+  memory?: number
+  load1?: number
+  dmabuf?: number
+  rss_mb?: number
+}
+
+export interface AiCapacityProposal {
+  add_tasks?: number
+  add_algos?: number
+  detect_interval_ms?: number
+  level?: string
+  reasons?: string[]
+  metrics?: AiCapacityMetrics
+}
+
+export interface AiCapacity {
+  status?: string
+  level?: string
+  reasons?: string[]
+  metrics?: AiCapacityMetrics
+  proposal?: AiCapacityProposal
+  thresholds?: Record<string, number>
+}
+
+export interface AiCapacityQuery {
+  add_tasks?: number
+  add_algos?: number
+  detect_interval_ms?: number
+  add_width?: number
+  add_height?: number
+  add_fps?: number
+}
+
+export async function fetchAiCapacity(token: string, params: AiCapacityQuery = {}): Promise<AiCapacity | null> {
+  if (!token)
+    return null
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null)
+      continue
+    const n = Number(v)
+    if (Number.isNaN(n) || n === 0)
+      continue
+    q.set(k, String(n))
+  }
+  const qs = q.toString()
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 4000)
+  try {
+    const res = await fetch(`${getAiHttpBase()}/capacity/estimate${qs ? `?${qs}` : ''}`, {
+      headers: { 'Authorization': `Bearer ${token}` },
+      signal: controller.signal,
+    })
+    if (!res.ok)
+      return null
+    const data = await res.json()
+    return data?.status === 'ok' ? data : null
+  }
+  catch {
+    return null
+  }
+  finally {
+    clearTimeout(timer)
+  }
+}
+
+/** 取“变更后”的等级与原因；没有 proposal 时回落到当前负载。 */
+export function capacityWarning(cap: AiCapacity | null | undefined): { level: 'ok' | 'warn' | 'critical', reasons: string[] } {
+  if (!cap)
+    return { level: 'ok', reasons: [] }
+  const p = cap.proposal
+  const level = (p?.level || cap.level || 'ok') as 'ok' | 'warn' | 'critical'
+  const reasons = (p?.reasons?.length ? p.reasons : (cap.reasons || [])) as string[]
+  return { level: level === 'warn' || level === 'critical' ? level : 'ok', reasons }
+}
+
+/** 顶部状态灯文案：当前负载摘要。 */
+export function capacitySummary(cap: AiCapacity | null | undefined): string {
+  const m = cap?.metrics
+  if (!m)
+    return ''
+  const cap0 = Number(m.decode_capacity || 32)
+  return `解码 ${Number(m.decode_units || 0).toFixed(1)}/${cap0} 等效 · 算法实例 ${m.algo_instances ?? 0} · TPU ${m.tpu ?? 0}% · 内存 ${m.rss_mb ?? 0}MB · dmabuf ${m.dmabuf ?? 0}`
+}

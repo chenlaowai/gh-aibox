@@ -7,7 +7,7 @@ import { useAppStore } from '@/store'
 import { useAuthStore } from '@/store/auth'
 import { getTaskStatusDisplay } from '@/utils/systemDict'
 import CustomTag from '@/components/common/CustomTag.vue'
-import { compactStreamError, fetchAiTaskHealth, type AiTaskHealth } from '@/services/aiTask'
+import { capacitySummary, capacityWarning, compactStreamError, fetchAiCapacity, fetchAiTaskHealth, type AiCapacity, type AiTaskHealth } from '@/services/aiTask'
 
 const { height: containerHeight } = useResponsiveHeight(124)
 const router = useRouter()
@@ -19,7 +19,20 @@ const authStore = useAuthStore()
 const taskData = ref<API.GetTaskPageResult[]>([])
 const deleteTarget = ref<any | null>(null)
 const aiHealth = ref<Record<string, AiTaskHealth>>({})
+const capacity = ref<AiCapacity | null>(null)
 let healthTimer: ReturnType<typeof setInterval> | null = null
+let capacityTimer: ReturnType<typeof setInterval> | null = null
+
+// 2026-12-15 (v1.4.72) 设备负载状态（AI 9000 端口的容量接口，每 10s 刷新，仅提示）。
+const capSummaryText = computed(() => capacitySummary(capacity.value))
+const capTagType = computed(() => capacity.value?.level === 'critical' ? 'error' : (capacity.value?.level === 'warn' ? 'warning' : 'success'))
+const capReasons = computed(() => (capacity.value?.reasons || []).join('；'))
+
+async function refreshCapacity() {
+  const cap = await fetchAiCapacity(authStore.rawAccessToken)
+  if (cap)
+    capacity.value = cap
+}
 
 async function refreshAiHealth() {
   const list = await fetchAiTaskHealth(authStore.rawAccessToken)
@@ -170,6 +183,8 @@ onMounted(async () => {
   init()
   refreshAiHealth()
   healthTimer = setInterval(refreshAiHealth, 3000)
+  refreshCapacity()
+  capacityTimer = setInterval(refreshCapacity, 10000)
   // 初始化系统字典
   await appStore.loadSystemDict()
 })
@@ -177,6 +192,8 @@ onMounted(async () => {
 onUnmounted(() => {
   if (healthTimer)
     clearInterval(healthTimer)
+  if (capacityTimer)
+    clearInterval(capacityTimer)
 })
 
 function onAddOrEdit(row: API.GetTaskPageResult) {
@@ -218,6 +235,30 @@ async function updateTaskStatus(row: API.GetTaskPageResult, status: TaskStatus) 
       if (running >= MAX_RUNNING_TASKS) {
         window.$message.warning(`合流槽位已满（最多 ${MAX_RUNNING_TASKS} 路），请先停止一个任务`)
         return
+      }
+      // 2026-12-15 (v1.4.72): 启动前预估负载，超过阈值弹提示但允许继续启动。
+      const algoN = (row.modelNames || []).length
+      const cap = await fetchAiCapacity(authStore.rawAccessToken, {
+        add_tasks: 1,
+        add_algos: algoN + (algoN > 0 ? 1 : 0),
+      })
+      if (cap)
+        capacity.value = cap
+      const warn = capacityWarning(cap)
+      if (warn.level !== 'ok') {
+        const go = await new Promise<boolean>((resolve) => {
+          window.$dialog.warning({
+            title: warn.level === 'critical' ? '启动后预计超过硬件能力' : '启动后接近硬件性能上限',
+            content: `${warn.reasons.join('；') || '当前盒子负载已接近硬件性能瓶颈'}。仍要启动吗？运行后可能变卡、掉帧或告警延迟。`,
+            positiveText: '仍要启动',
+            negativeText: '取消',
+            onPositiveClick: () => resolve(true),
+            onNegativeClick: () => resolve(false),
+            onClose: () => resolve(false),
+          })
+        })
+        if (!go)
+          return
       }
     }
     const [error, r1]: any = await utils.tryit(api.task.patchTaskUpdateTaskStatusIdStatus)({
@@ -280,12 +321,17 @@ async function onConfirmDelete() {
   <div class="mt-[8px] px-[74px]">
     <CardHeader title="任务管理" class="flex flex-col" :style="{ height: containerHeight }">
       <template #header-extra>
-        <NButton type="info" @click="onAddOrEdit({})">
-          <template #icon>
-            <icon-park-outline-plus />
-          </template>
-          新增
-        </NButton>
+        <div class="flex items-center gap-3">
+          <n-tag v-if="capacity" size="small" :type="capTagType" :bordered="false" :title="capReasons">
+            {{ capSummaryText }}
+          </n-tag>
+          <NButton type="info" @click="onAddOrEdit({})">
+            <template #icon>
+              <icon-park-outline-plus />
+            </template>
+            新增
+          </NButton>
+        </div>
       </template>
       <n-data-table
         class="mt-[17px] flex-1 overflow-x-hidden overflow-y-auto"

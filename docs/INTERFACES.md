@@ -169,6 +169,20 @@ Content-Type: application/json
 - 旧实现从 `frame_dict[taskId]` 取最新 JPEG；任务未启动/尚未出帧时失败。
 - 新实现：每任务保存 `latest_preview_jpeg`（shared_ptr），原子读取；未运行/无帧返回错误。
 
+### 2.6 `GET /capacity/estimate`（v1.4.72，设备负载/性能瓶颈提示）
+
+- 认证：与其他 AI 接口相同（`Authorization: Bearer <JWT>`；Web 用 .NET 登录 token，同密钥）。
+- 查询参数（都可不传；传任一 `add_*` 即返回 `proposal` 预测）：
+  - `add_tasks`（新增任务数，默认每个按 1920×1080@25 计；可配 `add_width/add_height/add_fps`）；
+  - `add_algos`（新增模型实例数 = 选中算法数 + 人员底座 1；编辑时为相对原任务的变化量，可为负）；
+  - `detect_interval_ms`（新增算法的检测间隔，默认 300；越小推理越重）。
+- 响应：`{status, level: ok|warn|critical, reasons[], metrics{...}, proposal{add_tasks,add_algos,detect_interval_ms,level,reasons,metrics}, thresholds{...}}`。
+  `metrics`：`tasks_running/tasks_ok/decode_units/decode_capacity/decode_pct/decoded_fps/decode_ratio/algo_instances/tpu/cpu/mem/memory/load1/dmabuf/rss_mb`。
+- 阈值 env（默认值）：`AIDETECT_CAP_DECODE_EQ`(32)、`_DECODE_WARN_PCT`(85)、`_DECODE_CRIT_PCT`(95)、
+  `_RATIO_WARN`(0.9)、`_RATIO_CRIT`(0.8)、`_TPU_WARN`(75)、`_TPU_CRIT`(85)、`_CPU_WARN`(80)、`_CPU_CRIT`(90)、
+  `_LOAD_WARN`(6.0)、`_LOAD_CRIT`(7.5)、`_DMABUF_WARN`(1000)、`_DMABUF_CRIT`(1300)、`_RSS_WARN_MB`(1600)、
+  `_RSS_CRIT_MB`(1900)、`_BMEM_WARN`(70)、`_BMEM_CRIT`(85)。
+- 说明：只提示不限制；`decode_ratio` 只统计 health=ok 任务，fps≤12 的低帧率源按 10fps 计；预测值为经验估算。
 ## 3. WebSocket 帧流
 
 ### 3.1 连接
