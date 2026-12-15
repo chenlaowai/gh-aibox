@@ -3590,3 +3590,12 @@ commit: -
 - 验证：`pwsh -File <skill>/scripts/check-project-memory.ps1 -Target . -DocsRoot docs` → 通过，退出码 0
 - 遗留：README 的定位/技术栈、REQUIREMENTS 的 FR/AC、CONVENTIONS 的命令表仍需按实际项目填写
 - 下轮建议：先补 `CONVENTIONS` 的命令表（能跑通才算项目真的存在），再补 `REQUIREMENTS`
+
+### 迭代 118 补充 — 36 任务 44 分钟 soak 与算法扩容小测（2026-12-15 11:39）
+
+- 10:55→11:39 连续 36 任务：35 ok + 1 connecting，无 resource watchdog 重启、无容器重启；解码 567~612fps
+  （31~32.6 路 1080p@25 等效），1440p≈16fps、1080p≈19.8fps、720p≈15.6fps、4K≈15.3fps；load 8.6~11.4，
+  CPU 48~56%，TPU 18~40%，RSS 1.3~1.4G，dmabuf 983→1087（约 +2/min，仍高于 1000 软限但未触发）。
+- 算法扩容：4 个压测任务各加 2 个算法（抽烟打电话检测 + 人员聚集）→ 116 个算法-任务实例，热更新不重启；
+  TPU 24%→32~42%，解码基本不变（568~574fps），CPU/温度不变 → 推理侧约 2~3 倍余量，瓶颈仍是 VPU 解码。
+- 结论与监测方式见 `docs/STRESS_TEST.md`（第 4 节）；监测 systemd 服务继续每小时 60 行写入。
