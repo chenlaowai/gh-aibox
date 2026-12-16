@@ -87,3 +87,22 @@ body,
 .n-modal-container[aria-hidden="true"] {
   pointer-events: none !important;
 }
+/* 2026-12-16 (v1.4.74): 任务/通道列表状态列 —— 长错误文本必须截断在单元格内，
+   不能溢出覆盖右侧操作列按钮（用户反馈状态文字与其它 UI 相互遮挡）。 */
+.status-cell {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.status-cell .n-tag {
+  max-width: 100%;
+  overflow: hidden;
+  vertical-align: middle;
+}
+.status-cell .n-tag .n-tag__content {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

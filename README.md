@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 122
-updated: 2026-12-15
+iteration: 123
+updated: 2026-12-16
 commit: -
 -->
 
@@ -10,6 +10,12 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-16 列表状态遮挡 + 告警图蓝框 + 确认框风格（八十三，v1.4.74）**：① 状态列短标签（`compactStreamError` 映射 GCLOUD/RTSP
+  错误为设备不在线/取流失败等）+ `.status-cell` 省略 + 列宽 14/16em，修复长错误溢出覆盖操作列；② 告警图重复告警分支在
+  `save_alarm()` 前同步全部目标的 confirmed/pending（`sync_alarm_flags`），修复已确认目标周期重报时告警图仍画蓝框；
+  ③ `createDiscreteApi` 传入 `darkTheme + biTheme/theme.json` 并加 `Dialog` 深色覆盖，性能提示确认框与 BI 深色风格一致。
+  验证：Playwright 状态行无溢出（tag 1186~1198 < 单元格右 1271）、通道 10 行均 `取流失败`；v1.4.74 重启后 task_08 boat
+  周期告警图为红框；详见 PROGRESS 迭代 123。
 - **2026-12-15 设备性能瓶颈提示（八十二，v1.4.72/v1.4.73）**：AI 新增 `GET /capacity/estimate`（解码等效/TPU/CPU/load/dmabuf/RSS
   的当前值与 ok/warn/critical 分级，支持 `add_tasks/add_algos/detect_interval_ms` 预测）；任务页右上显示负载标签（10s 刷新）、
   编辑/新增页显示当前负载并在预估超阈值时 `n-alert` 提示、保存与启动前弹“仍要保存/仍要启动”确认框（不限制配置）。
@@ -88,6 +94,12 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-16 列表状态遮挡 + 告警图蓝框 + 确认框风格（八十三，v1.4.74）**：① 状态列短标签（`compactStreamError` 映射 GCLOUD/RTSP
+  错误为设备不在线/取流失败等）+ `.status-cell` 省略 + 列宽 14/16em，修复长错误溢出覆盖操作列；② 告警图重复告警分支在
+  `save_alarm()` 前同步全部目标的 confirmed/pending（`sync_alarm_flags`），修复已确认目标周期重报时告警图仍画蓝框；
+  ③ `createDiscreteApi` 传入 `darkTheme + biTheme/theme.json` 并加 `Dialog` 深色覆盖，性能提示确认框与 BI 深色风格一致。
+  验证：Playwright 状态行无溢出（tag 1186~1198 < 单元格右 1271）、通道 10 行均 `取流失败`；v1.4.74 重启后 task_08 boat
+  周期告警图为红框；详见 PROGRESS 迭代 123。
 - **2026-12-15 设备性能瓶颈提示（八十二，v1.4.72/v1.4.73）**：AI 新增 `GET /capacity/estimate`（解码等效/TPU/CPU/load/dmabuf/RSS
   的当前值与 ok/warn/critical 分级，支持 `add_tasks/add_algos/detect_interval_ms` 预测）；任务页右上显示负载标签（10s 刷新）、
   编辑/新增页显示当前负载并在预估超阈值时 `n-alert` 提示、保存与启动前弹“仍要保存/仍要启动”确认框（不限制配置）。

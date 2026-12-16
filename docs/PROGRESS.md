@@ -1,11 +1,50 @@
 <!-- pm:meta
-iteration: 122
-updated: 2026-12-15
+iteration: 123
+updated: 2026-12-16
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 123 — 2026-12-16 — 列表状态遮挡 + 告警图重复告警蓝框 + 确认框深色主题（v1.4.74）
+
+- **需求**（用户截图 3 项）：① 任务管理/通道管理状态文字与操作列按钮互相遮挡；② 告警事件图片仍有蓝色框；
+  ③ 性能提示确认框风格与 Web 整体不一致。
+- **① 状态遮挡（Web）**：
+  - 根因：状态列固定 12em/14em，`compactStreamError()` 对 GCLOUD / RTSP 等未识别错误直接 `err.slice(0,32)`
+    （如 `GCLOUD: GCLOUD: code=801 设备不在线`、`[rtsp @ 0x47dc50] KEEP_RTSP_TIME ...`），NTag 不截断 → 溢出覆盖操作列按钮。
+  - 改：`web/src/services/aiTask.ts` 的 `compactStreamError` 新增短标签映射（GCLOUD：设备不在线/设备不存在/平台鉴权失败/
+    平台错误NNN/平台取流失败；`device stream is ont online`→设备不在线；`KEEP_RTSP_TIME|rtsp @|Connection refused|timed out`→取流失败；
+    其余截断 16 字）；`web/src/assets/index.css` 加 `.status-cell`（max-width/ellipsis + `.n-tag__content` 省略）；
+    任务表状态列 12em→14em、通道表 14em→16em，渲染包 `<div class="status-cell" title=完整文本>`。
+  - 验证：`ui_verify_3items.js`（Playwright，route 改写 `/task/list` 健康/错误为 GCLOUD/RTSP 长错误）：任务行状态显示
+    `设备不在线` / `设备不存在` / `取流失败`，tag 右边界 1186~1198 < 状态单元格右边界 1271，`clipped=false`；通道页 mock
+    probe 长错误后全部显示 `取流失败`（10 个状态单元，clipped=0）；截图 `.work/ui_after_task.png`、`ui_after_channel.png`。
+- **② 告警图蓝框（AI）**：
+  - 根因：`update_alarm()` 在**已确认目标重复告警分支**（`st.confirmed && alarm_due`，如 task_08 boat_life_jacket 600s 周期）
+    调 `save_alarm()` 时还没执行循环尾部的 `d.confirmed = st.confirmed; d.pending = !st.confirmed`，检测默认 flags 为
+    pending=false/confirmed=false → `render_jpeg` 按 `(pending || !confirmed)` 画蓝框；且 save_alarm 在循环中途调用时，
+    同一帧其它目标检测的 flags 也可能未更新。09:09:11 蓝框告警前日志 `alarm gate model=boat_life_jacket … left_ms=3413`
+    正指向该分支。
+  - 改：`src/task.hpp` 重复告警分支在 save_alarm 前显式置 `d.confirmed=true; d.pending=false`；新增
+    `sync_alarm_flags(rt, dets)`，`save_alarm()` 渲染前从 `rt.targets` 按 IoU/中心距离重新同步全部目标检测的
+    confirmed/pending 到副本 `alarm_dets` 再 `render_jpeg`（不改变红=已确认、蓝=pending 的既有语义）。
+  - 验证：部署 v1.4.74 重启（12:28:51 `task reconcile: started=18 failed=0`）；12:28:45~12:29:12 首次告警图
+    （数智技术中心_第一排 helmet/vest/boat）为红框红牌（`.work/alarm_122845_helmet.jpg`、`alarm_122847_vest.jpg`、
+    `alarm_122849_boat.jpg`）；12:29:27 集团压测任务_08 boat_life_jacket 首次告警后日志 `alarm gate … left_ms=542857`（target 已 confirmed、
+    等待 600s 周期，正是修复前会画蓝框的重复告警分支）；12:39:49 周期重报（`gate open`、`count=2`）告警图为**红框红牌**
+    （`.work/alarm_repeat_boat.jpg`，已视觉核对：已确认目标红框、另一 pending 目标仍按设计蓝框）。
+- **③ 确认框深色主题（Web）**：
+  - 根因：`modules/emitter.ts` 的 `createDiscreteApi` 未传主题 → `window.$dialog/$message` 走 naive-ui 默认浅色（白底），
+    而 BI 页在 `IndexView.vue` 使用 `darkTheme + biTheme + theme.json`。
+  - 改：`createDiscreteApi([...], { configProviderProps: { theme: darkTheme, themeOverrides: { ...biTheme, ...themeConfig } } })`；
+    `biTheme.ts` 增 `Dialog` 深色覆盖（底色 #0A1C46、边框 #1C3988、标题/文本色）。
+  - 验证：`ui_capacity_check.js` mock `/capacity/estimate` 为 warn：任务页启动确认框现为深蓝底
+    （`.work/ui_capacity_dialog.png`），取消按钮工作；编辑页 n-alert 仍正常。
+- **部署**：web `npm run build --silent`（✓ built in 28.45s）→ `/tmp/deploy_web.sh`（web=200，dist 备份）；
+  AI `box_sync_src.ps1 -NoBuild` → `/tmp/deploy_image.sh v1.4.74`（IMAGE_OK）→ 重启，容器 `aidetect:v1.4.74`，18 任务，
+  重启后 dmabuf≈559。项目记忆检查 `8 通过 / 3 警告 / 0 失败`（警告均为既有长文档行数）。
+- **遗留**：告警图里 pending（尚未确认、倒计时中）目标按设计仍画蓝，不是缺陷（已记 KI-081）。
 ### 迭代 122 — 2026-12-15 — 设备性能瓶颈提示：AI 容量接口 + 任务页/编辑页/启动提示（v1.4.72/v1.4.73）
 
 - **需求**：用户在增加任务数或每任务算法数时，如果会接近/超过盒子硬件能力，弹出非阻塞提示（不限制配置）。

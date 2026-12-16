@@ -159,9 +159,9 @@ const columns = [
   { title: '通道名称', key: 'name', width: '18em' },
   { title: '监控编码', key: 'code', width: '18em' },
   { title: '视频地址', key: 'address' },
-  { title: '通道状态', key: 'streamStatus', width: '14em', render: (row) => {
+  { title: '通道状态', key: 'streamStatus', width: '16em', render: (row) => {
     const display = channelHealthDisplay(row)
-    return <CustomTag type={display.type}>{display.text}</CustomTag>
+    return <div class="status-cell" title={display.text}><CustomTag type={display.type}>{display.text}</CustomTag></div>
   } },
   {
     title: '操作',

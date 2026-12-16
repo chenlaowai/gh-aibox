@@ -17,13 +17,31 @@ export function getAiHttpBase(): string {
 export function compactStreamError(err?: string): string {
   if (!err)
     return ''
-  if (/Input\/output|I\/O error|upstream no video|gateway exited|DESCRIBE failed|5XX|Server returned 5/i.test(err))
+  const s = String(err).replace(/\s+/g, ' ').trim()
+  // 2026-12-16 (v1.4.74): 状态列只放短文本（长错误会溢出覆盖操作列按钮）。
+  // 集团安全云平台错误常带重复前缀，如 "GCLOUD: GCLOUD: code=801 设备不在线"。
+  if (/GCLOUD/i.test(s)) {
+    const t = s.replace(/^(GCLOUD:\s*)+/i, '')
+    if (/不在线|offline|not online|ont online/i.test(t))
+      return '设备不在线'
+    if (/不存在|not found|not exist/i.test(t))
+      return '设备不存在'
+    if (/鉴权|签名|token|signature|appkey|unauthor/i.test(t))
+      return '平台鉴权失败'
+    const m = t.match(/code=(\d+)/)
+    return m ? `平台错误${m[1]}` : '平台取流失败'
+  }
+  if (/device stream is ont online/i.test(s))
+    return '设备不在线'
+  if (/Input\/output|I\/O error|upstream no video|gateway exited|DESCRIBE failed|5XX|Server returned 5/i.test(s))
     return 'Input/output error'
-  if (/missing data\.url|Camera not found|ISC/i.test(err))
+  if (/missing data\.url|Camera not found|ISC/i.test(s))
     return 'Camera not found'
-  if (/decoder open/i.test(err))
+  if (/decoder open/i.test(s))
     return '打开解码器失败'
-  return err.slice(0, 32)
+  if (/KEEP_RTSP_TIME|rtsp @|Connection refused|timed out|No such file|Broken pipe/i.test(s))
+    return '取流失败'
+  return s.length > 16 ? `${s.slice(0, 16)}…` : s
 }
 
 export async function uploadAiMedia(file: File, token: string): Promise<string> {

@@ -118,13 +118,15 @@ const columns: DataTableColumns<API.GetTaskPageResult> = [
   {
     title: '状态',
     key: 'status',
-    width: '12em',
+    width: '14em',
     render(row: API.GetTaskPageResult) {
       const statusDisplay = taskHealthDisplay(row)
       return (
-        <CustomTag type={statusDisplay.type as 'primary' | 'success' | 'warning' | 'error'}>
-          {statusDisplay.text}
-        </CustomTag>
+        <div class="status-cell" title={statusDisplay.text}>
+          <CustomTag type={statusDisplay.type as 'primary' | 'success' | 'warning' | 'error'}>
+            {statusDisplay.text}
+          </CustomTag>
+        </div>
       )
     },
   },

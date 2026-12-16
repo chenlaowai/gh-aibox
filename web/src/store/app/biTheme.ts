@@ -228,4 +228,18 @@ export const biTheme: GlobalThemeOverrides = {
     gapMedium: '16px',
     gapLarge: '24px',
   },
+
+  Dialog: {
+    // 2026-12-16 (v1.4.74): 确认框（window.$dialog）跟随深色主题
+    color: '#0A1C46FF',
+    titleTextColor: '#FFFFFF',
+    textColor: '#C9D6F2',
+    border: '1px solid #1C3988',
+    borderRadius: '4px',
+    closeIconColor: '#9AA5BEFF',
+    closeColorHover: 'rgba(255, 255, 255, 0.1)',
+    closeColorPressed: 'rgba(255, 255, 255, 0.2)',
+    iconColorWarning: '#f0a020',
+    iconColorError: '#d03050',
+  },
 }

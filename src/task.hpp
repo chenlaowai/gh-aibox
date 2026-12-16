@@ -3659,6 +3659,14 @@ private:
                 last_alarm_ms_ = now;
                 log_info(cfg_.task_id + " alarm gate open model=" + rt.spec->name +
                          " gap_ms=" + std::to_string(report_gap));
+                // 2026-12-16 (v1.4.74): d.confirmed/d.pending used to be set
+                // only after this branch, so a periodic re-report of an
+                // already-confirmed target saved the alarm picture with the
+                // default flags and drew every box BLUE (user report: "some
+                // alarm images still have blue boxes").  Mark it before rendering;
+                // sync_alarm_flags() also syncs the other detections.
+                d.confirmed = true;
+                d.pending = false;
                 if (!file_source_) save_alarm(rt, dets, count, frame, bmcv);
             }
             d.confirmed = st.confirmed;
@@ -6335,6 +6343,66 @@ private:
         }
         return 0;
     }
+    // 2026-12-16 (v1.4.74): save_alarm() is called from inside update_alarm()'s
+    // per-detection loop, so detections that come later in the vector still
+    // carry default flags (pending=false, confirmed=false) and the repeated-
+    // alarm branch (st.confirmed && alarm_due) did not set d.confirmed before
+    // calling save_alarm() either -> every target box in those alarm images was
+    // drawn BLUE.  Re-sync all target detections from the live target states
+    // right before rendering so the alarm picture matches the preview (red =
+    // confirmed, blue = pending).
+    void sync_alarm_flags(ModelRuntime& rt, std::vector<Detection>& dets) {
+        auto iou = [](const cv::Rect2f& a, const cv::Rect2f& b) {
+            float x1 = std::max(a.x, b.x), y1 = std::max(a.y, b.y);
+            float x2 = std::min(a.x + a.width, b.x + b.width);
+            float y2 = std::min(a.y + a.height, b.y + b.height);
+            float iw = std::max(0.f, x2 - x1), ih = std::max(0.f, y2 - y1);
+            float inter = iw * ih;
+            float uni = a.width * a.height + b.width * b.height - inter;
+            return uni > 0 ? inter / uni : 0.f;
+        };
+        std::vector<char> used(rt.targets.size(), 0);
+        for (auto& d : dets) {
+            if (!d.target && d.class_id != rt.spec->target_id &&
+                d.class_id != rt.spec->target_id2)
+                continue;
+            cv::Rect2f rect(d.x1, d.y1, std::max(1.f, d.x2 - d.x1),
+                            std::max(1.f, d.y2 - d.y1));
+            int best = -1;
+            float best_iou = 0.12f;
+            for (size_t i = 0; i < rt.targets.size(); ++i) {
+                if (used[i]) continue;
+                float v = iou(rect, rt.targets[i].rect);
+                if (v > best_iou) {
+                    best_iou = v;
+                    best = static_cast<int>(i);
+                }
+            }
+            if (best < 0) {
+                float dcx = rect.x + rect.width * 0.5f;
+                float dcy = rect.y + rect.height * 0.5f;
+                float best_dist = 1e9f;
+                for (size_t i = 0; i < rt.targets.size(); ++i) {
+                    if (used[i]) continue;
+                    auto& t = rt.targets[i];
+                    float tcx = t.rect.x + t.rect.width * 0.5f;
+                    float tcy = t.rect.y + t.rect.height * 0.5f;
+                    float dist = std::hypot(dcx - tcx, dcy - tcy);
+                    float lim = 0.75f * std::max({rect.width, rect.height,
+                                                  t.rect.width, t.rect.height});
+                    if (dist < lim && dist < best_dist) {
+                        best_dist = dist;
+                        best = static_cast<int>(i);
+                    }
+                }
+            }
+            if (best >= 0) {
+                used[best] = 1;
+                d.confirmed = rt.targets[best].confirmed;
+                d.pending = !d.confirmed;
+            }
+        }
+    }
     void save_alarm(ModelRuntime& rt, const std::vector<Detection>& dets, int count,
                     sail::BMImage& frame, sail::Bmcv& bmcv) {
         // One alarm at a time per task.  detect() runs on the infer thread while
@@ -6384,7 +6452,9 @@ private:
         // native size, and the alarm video is a -c copy of the source.
         Size2 alarm_sz = {frame_w_ > 0 ? frame_w_ : frame.width(),
                           frame_h_ > 0 ? frame_h_ : frame.height()};
-        auto jpeg = render_jpeg(frame, bmcv, alarm_sz.w, alarm_sz.h, dets, img_path);
+        std::vector<Detection> alarm_dets = dets;
+        sync_alarm_flags(rt, alarm_dets);
+        auto jpeg = render_jpeg(frame, bmcv, alarm_sz.w, alarm_sz.h, alarm_dets, img_path);
         alarm_render_ = false;
         std::vector<unsigned char> image_bytes = jpeg;
         {

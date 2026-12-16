@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 116
-updated: 2026-12-14
+iteration: 123
+updated: 2026-12-16
 commit: -
 -->
 
@@ -2217,3 +2217,15 @@ commit: -
   （“仍要保存/仍要启动”）；不限制保存/启动。
 - 代价：预测为经验值（新任务默认按 1080p@25、低帧率源按 10fps、推理斜率用当前均值）；阈值需按现场标定；
   AI 端口需从浏览器可达（当前 206.25 已可达，通道管理页早已直连）。
+### ADR-147 状态错误短标签 + 告警图渲染前同步目标状态 + 离散 UI 统一深色主题（v1.4.74，2026-12-16）
+
+- 背景：用户反馈三处 UI 问题：长错误文本溢出状态列；告警图（重复告警）仍是蓝框；性能确认框白底与深色站风格不一致。
+- 决策：
+  - 状态列只显示短中文标签（GCLOUD/RTSP 分类），完整错误放在 `title` 悬停提示；表格状态列用 `.status-cell`
+    （max-width + ellipsis）兜底，任何情况下不溢出；不放宽操作列、不改表格整体布局。
+  - 告警图不改变渲染语义（红=已确认、蓝=pending），而是在 `save_alarm()` 渲染前用 `sync_alarm_flags()` 从 `rt.targets`
+    同步目标状态到检测副本，确保告警图与预览一致。
+  - 性能确认框不另造弹窗组件，而是给 `createDiscreteApi` 传与 BI 页相同的 `darkTheme + biTheme/theme.json` 并加
+    `Dialog` 深色覆盖，使全站 `window.$dialog/$message/$modal` 与深色风格一致（其它离散弹窗自动一致）。
+- 代价：状态列只显示短标签（详细错误需 hover 看 title 或看插件日志）；`sync_alarm_flags` 用 IoU/中心距离匹配（与
+  `update_alarm` 同规则），pending 目标在告警图里仍按设计画蓝；Dialog 覆盖只影响离散 API，`n-modal` 继续用各页主题。

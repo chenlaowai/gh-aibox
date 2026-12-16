@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 99
-updated: 2026-12-11
+iteration: 123
+updated: 2026-12-16
 commit: -
 -->
 
@@ -789,3 +789,10 @@ commit: -
   ~800（停任务/重建 decoder 时部分 dmabuf 未归还，KI-047 的老问题）。看门狗阈值：软限 1000 / 回收 1350（仅在无观看者时）
   / 硬限 1500（触发进程重启，重启后 VPU 可能卡死需整机重启，见 KI-077）。
 - 建议：近期安排一次整机重启把 dmabuf 清回基线（重启后约 80 起）；长期任务数控制在 ≤28，且避免反复启停/重建 decoder。
+### KI-081（已修复，v1.4.74）告警图仍出现蓝框：重复告警分支 save_alarm 前未置 confirmed/pending
+
+- 现象：2026-12-16 09:09 集团压测任务_08 boat_life_jacket 告警图为蓝框蓝牌（v1.4.62 只修了首报分支）。
+- 根因：`update_alarm()` 的 `else if (st.confirmed && alarm_due)` 分支（按最小组间隔重复上报）在循环尾部赋值前就调
+  `save_alarm()`；且告警图渲染时同一帧其它目标检测的 flags 可能未同步。蓝框告警前日志 `alarm gate model=… left_ms=3413`
+  可定位到该分支。v1.4.74 在告警分支显式置 confirmed 并新增 `sync_alarm_flags()` 渲染前同步全部目标状态。
+- 备注：pending（倒计时中尚未确认）目标在告警图里仍是蓝色，这是设计不是缺陷。
