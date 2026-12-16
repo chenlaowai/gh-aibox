@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 123
+iteration: 124
 updated: 2026-12-16
 commit: -
 -->
@@ -2229,3 +2229,13 @@ commit: -
     `Dialog` 深色覆盖，使全站 `window.$dialog/$message/$modal` 与深色风格一致（其它离散弹窗自动一致）。
 - 代价：状态列只显示短标签（详细错误需 hover 看 title 或看插件日志）；`sync_alarm_flags` 用 IoU/中心距离匹配（与
   `update_alarm` 同规则），pending 目标在告警图里仍按设计画蓝；Dialog 覆盖只影响离散 API，`n-modal` 继续用各页主题。
+### ADR-148 任务状态以后端 DB 为准：30s 停止护栏 + drift-stop（v1.4.75，2026-12-16）
+
+- 背景：StopTask 竞态导致刚停用的任务被 AI reconcile 用旧快照重新启动，且无机制纠正"AI 在跑、后端已停"的漂移（KI-082）。
+- 决策：
+  - 仍以 .NET DB 的 `GetTaskPage.status` 为期望状态（reconcile 启动 status=1）；不改成 AI 自主保持运行。
+  - 30s 停止护栏只影响 reconcile 驱动的启动，后端显式 `/task/start` 不受影响，覆盖"先 AI stop、后 DB 写 2"的窗口。
+  - reconcile 增加 drift-stop：停止"运行中但后端 status≠1/已删除"的任务；对启动 <10s 的任务宽限，避免后端 StartTask 先调 AI
+    时被误停；后端列表为空（请求异常）时不做 drift-stop。
+- 代价：停用后 30s 内不会主动重新拉起"后端仍显示 1"的任务（若后端写库失败最多延迟 30s 恢复，正确性优先）；漂移任务最迟约
+  10~12s 自愈；每 2s 多一次 map 比对（82 个任务，开销可忽略）。

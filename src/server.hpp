@@ -820,6 +820,8 @@ public:
         {
             std::lock_guard<std::mutex> lk(m_);
             tasks_[task_id] = task;
+            started_ms_[task_id] = now_ms();
+            stopped_ms_.erase(task_id);
         }
         task->start();
         log_info("task started: " + task_id + " group=" + std::to_string(group) +
@@ -834,7 +836,11 @@ public:
         {
             std::lock_guard<std::mutex> lk(m_);
             auto it = tasks_.find(task_id);
-            if (it == tasks_.end()) return {{"status", "ok"}, {"msg", "任务 " + task_id + " 已停止"}};
+            if (it == tasks_.end()) {
+                stopped_ms_[task_id] = now_ms();
+                started_ms_.erase(task_id);
+                return {{"status", "ok"}, {"msg", "任务 " + task_id + " 已停止"}};
+            }
             task = it->second;
         }
         int group = task->group();
@@ -850,6 +856,8 @@ public:
             std::lock_guard<std::mutex> lk(m_);
             used_.erase({group, slot});
             tasks_.erase(task_id);
+            stopped_ms_[task_id] = now_ms();
+            started_ms_.erase(task_id);
             group_idle = true;
             for (auto& kv : tasks_) {
                 if (kv.second->group() == group) {
@@ -1221,9 +1229,16 @@ public:
             if (!root.contains("data") || !root["data"].contains("list")) return;
             int started = 0, failed = 0;
             std::vector<Json> pending;
+            // 2026-12-16 (v1.4.75): keep the backend status of every task so
+            // the reconcile can also stop tasks that the backend says are no
+            // longer running (see drift-stop below).
+            std::map<std::string, int> backend_status;
             for (auto& item : root["data"]["list"]) {
-                if (item.value("status", 0) == 1 && !item.value("id", "").empty())
-                    pending.push_back(item);
+                const std::string id = item.value("id", "");
+                if (id.empty()) continue;
+                const int st = item.value("status", 0);
+                backend_status[id] = st;
+                if (st == 1) pending.push_back(item);
             }
             // ISC has a limited number of simultaneous preview sessions. Start
             // the five channels the customer watches first so they win a
@@ -1243,6 +1258,19 @@ public:
                 // running tasks must not pay the 1.2s ISC stagger again, or
                 // the config poll interval would stretch to ~40s.
                 if (is_running(id)) continue;
+                // 2026-12-16 (v1.4.75): a StopTask request reaches the AI a
+                // few ms before the backend writes status=2.  If this loop
+                // already holds an older GetTaskPage snapshot (status=1) it
+                // can start the task right after the stop and resurrect it
+                // (13:49:48 数值技术中心_大门, KI-082).  Do not start a task
+                // within 30s of a stop request; the backend's own start path
+                // calls /task/start directly and is not affected.
+                {
+                    std::lock_guard<std::mutex> lk(m_);
+                    auto sit = stopped_ms_.find(id);
+                    if (sit != stopped_ms_.end() && now_ms() - sit->second < 30000)
+                        continue;
+                }
                 auto resp = start(id);
                 if (resp.value("status", "") == "ok") ++started; else ++failed;
                 // ISC previewURL creation is rate-limited. Starting 30 tasks
@@ -1253,6 +1281,34 @@ public:
             if (started || failed)
                 log_info("task reconcile: started=" + std::to_string(started) +
                          " failed=" + std::to_string(failed));
+            // 2026-12-16 (v1.4.75): backend status is the desired state.  A task
+            // still running in the AI while the backend no longer says
+            // status=1 must be stopped: before this, a stop that raced with
+            // this loop's start resurrected the task and nothing ever stopped
+            // it again, so it kept appearing in 实时预览 (KI-082).  Skip tasks
+            // started less than 10s ago so a backend StartTask that calls the
+            // AI before updating its DB is not cancelled.
+            if (!backend_status.empty()) {
+                std::vector<std::string> drift;
+                {
+                    std::lock_guard<std::mutex> lk(m_);
+                    const int64_t nowms = now_ms();
+                    for (auto& kv : tasks_) {
+                        auto it = backend_status.find(kv.first);
+                        if (it != backend_status.end() && it->second == 1) continue;
+                        auto sit = started_ms_.find(kv.first);
+                        if (sit != started_ms_.end() && nowms - sit->second < 10000) continue;
+                        drift.push_back(kv.first);
+                    }
+                }
+                for (auto& id : drift) {
+                    auto it = backend_status.find(id);
+                    log_warn("task reconcile: backend status=" +
+                             std::to_string(it == backend_status.end() ? -1 : it->second) +
+                             ", stopping " + id);
+                    stop(id);
+                }
+            }
             // Algorithm config edits in the Web UI only update the DB. Poll
             // running tasks every 10s and restart the ones whose parameters
             // changed, otherwise a new threshold never reaches the process.
@@ -1828,6 +1884,10 @@ private:
     std::map<std::string, std::shared_ptr<Task>> tasks_;
     std::set<std::pair<int, int>> used_;
     std::map<std::string, std::string> cfg_sig_;
+    // 2026-12-16 (v1.4.75): start/stop timestamps for the backend reconcile
+    // race guards (m_ protected).  See reconcile_from_backend().
+    std::map<std::string, int64_t> started_ms_;
+    std::map<std::string, int64_t> stopped_ms_;
     struct ProbeEntry {
         int64_t ts = 0;
         Json json;

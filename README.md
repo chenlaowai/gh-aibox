@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 123
+iteration: 124
 updated: 2026-12-16
 commit: -
 -->
@@ -10,6 +10,11 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-16 停用后被 reconcile 重新拉起修复（八十四，v1.4.75）**：`数值技术中心_大门` 停用（DB status=2）后仍出现在预览：根因是
+  .NET StopTask 先调 AI `/task/stop` 再写 DB status，AI reconcile（2s 一次）用旧快照 status=1 把刚停止的任务又 `start` 了，
+  且 reconcile 从不停止"AI 在跑但后端已停"的漂移任务。AI 已加 start/stop 时间戳、reconcile 30s 停止护栏与 drift-stop
+  （后端 status≠1 → 停止；10s 新启动宽限）。验证：重启后 AI 20=DB 20 无漂移；强制 `/task/start` DB 已停用任务 12.1s 被 reconcile
+  停掉；DB status=1 任务被 stop 后 33.2s 才按后端重新拉起。详见 PROGRESS 迭代 124 / KI-082 / ADR-148。
 - **2026-12-16 列表状态遮挡 + 告警图蓝框 + 确认框风格（八十三，v1.4.74）**：① 状态列短标签（`compactStreamError` 映射 GCLOUD/RTSP
   错误为设备不在线/取流失败等）+ `.status-cell` 省略 + 列宽 14/16em，修复长错误溢出覆盖操作列；② 告警图重复告警分支在
   `save_alarm()` 前同步全部目标的 confirmed/pending（`sync_alarm_flags`），修复已确认目标周期重报时告警图仍画蓝框；
@@ -94,6 +99,11 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-16 停用后被 reconcile 重新拉起修复（八十四，v1.4.75）**：`数值技术中心_大门` 停用（DB status=2）后仍出现在预览：根因是
+  .NET StopTask 先调 AI `/task/stop` 再写 DB status，AI reconcile（2s 一次）用旧快照 status=1 把刚停止的任务又 `start` 了，
+  且 reconcile 从不停止"AI 在跑但后端已停"的漂移任务。AI 已加 start/stop 时间戳、reconcile 30s 停止护栏与 drift-stop
+  （后端 status≠1 → 停止；10s 新启动宽限）。验证：重启后 AI 20=DB 20 无漂移；强制 `/task/start` DB 已停用任务 12.1s 被 reconcile
+  停掉；DB status=1 任务被 stop 后 33.2s 才按后端重新拉起。详见 PROGRESS 迭代 124 / KI-082 / ADR-148。
 - **2026-12-16 列表状态遮挡 + 告警图蓝框 + 确认框风格（八十三，v1.4.74）**：① 状态列短标签（`compactStreamError` 映射 GCLOUD/RTSP
   错误为设备不在线/取流失败等）+ `.status-cell` 省略 + 列宽 14/16em，修复长错误溢出覆盖操作列；② 告警图重复告警分支在
   `save_alarm()` 前同步全部目标的 confirmed/pending（`sync_alarm_flags`），修复已确认目标周期重报时告警图仍画蓝框；

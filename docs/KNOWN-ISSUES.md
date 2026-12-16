@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 123
+iteration: 124
 updated: 2026-12-16
 commit: -
 -->
@@ -796,3 +796,11 @@ commit: -
   `save_alarm()`；且告警图渲染时同一帧其它目标检测的 flags 可能未同步。蓝框告警前日志 `alarm gate model=… left_ms=3413`
   可定位到该分支。v1.4.74 在告警分支显式置 confirmed 并新增 `sync_alarm_flags()` 渲染前同步全部目标状态。
 - 备注：pending（倒计时中尚未确认）目标在告警图里仍是蓝色，这是设计不是缺陷。
+### KI-082（已修复，v1.4.75）停用任务被 reconcile 重新拉起（数值技术中心_大门 预览仍开着）
+
+- 现象：2026-12-16 13:49 用户批量停用 7 个任务（含 `数值技术中心_大门` 5519321d），DB status 已为 2，但实时预览仍有画面；
+  AI `/task/list` 21 个运行 vs DB status=1 20 个，唯一漂移即该任务。
+- 根因：.NET StopTask 先调 AI `/task/stop` 再写 DB status=2；AI reconcile 每 2s 拉状态列表，13:49:48 的旧快照里该任务仍
+  status=1 且刚被 stop 已不在 tasks_，于是 `start()` 又把它拉起（日志 `task stopped: 5519321d` 与 `task started: 5519321d`
+  同一秒、`task reconcile: started=1`）。reconcile 原先只启动不停止，漂移因此永久。
+- 修复：30s 停止护栏 + drift-stop（PROGRESS 迭代 124 / ADR-148）；现场已用 AI `/task/stop` 清理。

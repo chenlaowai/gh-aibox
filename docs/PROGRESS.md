@@ -1,11 +1,38 @@
 <!-- pm:meta
-iteration: 123
+iteration: 124
 updated: 2026-12-16
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 124 — 2026-12-16 — 停用任务被 reconcile 重新拉起（数值技术中心_大门，预览仍开着）修复（v1.4.75）
+
+- **现象**：用户停用"数值技术中心_大门"（5519321d，DB status=2）后，实时预览仍有画面。核对 AI `/task/list`：21 个运行、
+  DB status=1 共 20 个，唯一漂移正是该任务（其他 6 个同批停用的任务正常，AI 未运行）。
+- **定位**：
+  - AI 日志：13:49:41~48 连续 7 个 `task stopped`（用户批量停用），而 13:49:48 同时出现
+    `task stopped: 5519321d` 和 `task started: 5519321d group=0 slot=4`，13:49:50 `task reconcile: started=1 failed=0`。
+  - .NET `TaskService` 的 StopTask 是"先调 AI `/task/stop` 成功后再把 DB status 写 2"（对已停用任务再调 StopTask 返回 500
+    「任务已经是停用状态」，证明 DB 已 2）。AI 的 reconcile 线程每 2s 拉 `/aibox/api/Task/GetTaskPage`，按 status==1 启动任务；
+    停用瞬间快照里还是 1，而该任务刚被 stop、已不在 `tasks_` 中 → 被 `start()` 重新拉起。
+  - reconcile 原先只负责"status=1 但没跑 → 启动"，**不会停止"AI 还在跑但后端 status≠1"的任务** → 漂移永久存在，
+    实时预览（由 AI 运行任务/预览通道驱动）一直有画面。
+- **修复（`src/server.hpp`）**：
+  - `TaskManager` 维护 `started_ms_` / `stopped_ms_`；`start()` 记录启动并清护栏，`stop()` 两处分支都记录停止。
+  - reconcile 的启动循环：若该 id 在 30s 内收到过 stop 则跳过（防止用旧快照把刚停用的任务拉起；后端显式 `/task/start` 不受影响）。
+  - reconcile 末尾增加 drift-stop：对 AI 中运行、但后端本次列表里 status≠1（或已不存在）的任务调用 `stop()`，
+    日志 `task reconcile: backend status=N, stopping <id>`；启动 <10s 的任务宽限跳过（避免后端 StartTask 先调 AI 后写 DB 被误停）；
+    后端列表为空时不做 drift-stop。
+- **验证（v1.4.75，14:17 重启后）**：
+  - 重启 `task reconcile: started=20 failed=0`，AI 运行 20 = DB status=1 20，无漂移（`stray_tasks.py` 无 STRAY/MISSING）。
+  - 模拟漂移：`POST /task/start` 启动 DB 已停用的 5519321d → 12.1s 后被
+    `task reconcile: backend status=2, stopping 5519321d…` 停掉，最终 running=False。
+  - 停止护栏：`POST /task/stop` 停 DB status=1 的 测试_1（147c0384）→ 0s 停止、33.2s 后才被 reconcile 按后端 status=1 重新启动
+    （14:18:52 `task reconcile: started=1 failed=0`），护栏 30s 生效且到期后行为正确。
+  - 现场即时处理：.NET StopTask 对已停用任务返回 500「任务已经是停用状态」（DB 已 2）；用 AI `/task/stop` 清理该漂移任务后
+    AI 20 = DB 20。
+- **部署**：`box_sync_src.ps1 -NoBuild` → `deploy_image.sh v1.4.75`（IMAGE_OK）→ 重启；web 无改动（仍是 v1.4.74 dist）。
 ### 迭代 123 — 2026-12-16 — 列表状态遮挡 + 告警图重复告警蓝框 + 确认框深色主题（v1.4.74）
 
 - **需求**（用户截图 3 项）：① 任务管理/通道管理状态文字与操作列按钮互相遮挡；② 告警事件图片仍有蓝色框；
