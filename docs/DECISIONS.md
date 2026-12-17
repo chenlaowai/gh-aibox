@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 125
+iteration: 126
 updated: 2026-12-17
 commit: -
 -->
@@ -2270,3 +2270,23 @@ commit: -
   `.NET HomeBasicInfo` 不能改，改由 AI `/get_occupancy` 暴露 `device_mac`（host eth0）, 首页优先显示；`main.cpp` 看门狗仅在
   上一 30s tick 也有观看者时才按 pub_age 回收；警告类别配色扩到 8 色、图例自适应，首页初始化顺序改为先 HomeBasicInfo 后 GetOccupancy。
 - 代价：设备标识依赖浏览器直连 AI 9000（失败回退 .NET 容器 MAC）；看门狗回收判定最多晚 30s，但避免误杀。
+### ADR-152 工作区为唯一最新源码区，盒子部署源码统一到 /data/CT/project/ai/gh-aibox-src、模型移入该目录（2026-12-17）
+
+- 背景：盒子存在 `gh-aibox-dev-src/gh-aibox-dev`、`gh-aibox-dev`、`gh-aibox-v1.0.0.tar.gz` 等多份旧副本，以及 108 个
+  `aidetect:*` 旧镜像；`web/`/`docs/` 在盒子上长期落后于工作区，容易误用旧路径/旧镜像；磁盘紧张（/data 已用 55G/102G）。
+- 决定：
+  - 最新完整源码只保存在本机工作区 `gh-aibox-dev`（git，推 GitHub main）；盒子上只保留一份部署/测试源码
+    `/data/CT/project/ai/gh-aibox-src`，与工作区跟踪文件同步（`git archive` 覆盖）；`env/sdk`（编译 SDK）、`build/`、
+    `docker/lib|fonts`、`models/` 属盒子本地生成/数据，不进入 git。
+  - 部署模型从 `/data/CT/project/ai/models` 移到 `/data/CT/project/ai/gh-aibox-src/models`；容器内仍挂载为 `/models`
+    （`deploy_image.sh`、`docker/docker-compose.yml` 已改），`/data/CT/project/ai` 只保留 `gh-aibox-src`、`inference`、`test`，
+    旧目录 `gh-aibox-dev-src`、`gh-aibox-dev`、`aibox-proxy-68`、`bin`、`labels_new`、`leftover_src_20261119`、
+    `models.bak_before_68deploy` 删除。
+  - Docker 只保留运行镜像与基础镜像：`aidetect:v1.4.78`、`aibox-api:latest`（.NET 运行镜像兼 AI 镜像 `FROM` 基础）、
+    `nginx:1.27.0`、`mcr.microsoft.com/dotnet/aspnet:8.0`、`mcr.microsoft.com/dotnet/sdk:8.0`；历史 `aidetect` tag 与悬空镜像
+    不再保留（需要回滚时从对应 git tag 重建）。
+  - 工作区保留 `.toolchains`（Node 构建链）与 `.work`（部署/测试脚本、Playwright、备份、截图）；其余非项目目录
+    （`.idea`、`3`、`edgeproj`、`gh-aibox-main`、`ghidra_*`）清理。
+- 代价：盒子绝对路径约定变化，历史脚本/旧文档中的 `/data/CT/project/ai/models`、`gh-aibox-dev-src/gh-aibox-dev` 失效
+  （当前生效文档与部署脚本已更新；DECISIONS/PROGRESS 历史记录保留原路径）；源码树包含 `models/` 后需在 `.dockerignore`
+  排除 `models/`（同时保留 `build/` 以便 Dockerfile COPY 编译产物）；旧镜像不保留。

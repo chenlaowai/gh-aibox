@@ -1,11 +1,47 @@
 <!-- pm:meta
-iteration: 125
+iteration: 126
 updated: 2026-12-17
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 126 — 2026-12-17 — 工作区/盒子清理与源码路径统一（gh-aibox-src + models 移入；运维）
+
+- **需求**：清理本机工作区中除项目开发区/other_project/reference/skill/test 外的无用文件夹；删除盒子旧镜像与
+  `/data/CT/project/ai` 旧目录；最新代码放 `/data/CT/project/ai/gh-aibox-src`；部署模型挪进 `gh-aibox-src/models`；
+  项目记忆记录“工作区 gh-aibox-dev 放最新源码、盒子部署测试用 /data/CT/project/ai/gh-aibox-src”。
+- **本机工作区**：删除 `.idea`、`3`、`edgeproj`、`gh-aibox-main`、`ghidra_behavior/board/boat_proj/fast/fast2/v3`、
+  `ghidra_proj..proj5` 共 15 个目录（Ghidra 逆向工程产物、空目录、IDE 配置、旧 edge 工程，约 4.2GB）；保留
+  `.toolchains`（Node v24.22.1，前端构建必需，5.5GB）与 `.work`（部署/测试脚本、Playwright、备份、文档截图，10.8GB，
+  可再精简）；`gh-aibox-dev`、other_project、reference、skill、test 未动。
+- **盒子镜像**：`docker images` 108 个 `aidetect:*` tag + 5 个悬空镜像 → 删除 106 个旧 tag（保留 v1.4.77/v1.4.78 及
+  aibox-api/nginx/dotnet 基础镜像）并 prune；随后重建 v1.4.78 后又删除旧 v1.4.77 与旧 v1.4.78 层、`aidetect_prev` 容器。
+  最终 5 个镜像：`aidetect:v1.4.78`（运行）、`aibox-api:latest`（.NET 运行 + Dockerfile FROM 基础）、`nginx:1.27.0`、
+  `mcr.microsoft.com/dotnet/aspnet:8.0`、`mcr.microsoft.com/dotnet/sdk:8.0`；`docker system df` 镜像 112→5，/data 已用 55G→52G。
+- **盒子 /data/CT/project/ai**：源码树 `gh-aibox-dev-src/gh-aibox-dev` → 改名为 `gh-aibox-src`（`gh-aibox-dev-src` 删除）；
+  `models` → `gh-aibox-src/models`；删除 `aibox-proxy-68`、`bin`、`gh-aibox-dev`、`labels_new`、`leftover_src_20261119`、
+  `models.bak_before_68deploy`；保留 `inference`（约 27GB）、`test`。剩余 196 个旧散落文件（`aidetect_*` 测试二进制、
+  `gh-aibox-v1.0.0.tar.gz`、`backup_src_before_v1.0.0_*.tgz`、旧日志/txt，约 529MB）不在“文件夹”清理范围，未删除。
+- **最新源码**：用 `git archive`（排除 docs/assets、web/docs、web/src/assets/images 的图片资产）把工作区 HEAD 部署到
+  `/data/CT/project/ai/gh-aibox-src`；与工作区核对 12 个关键文件 sha256 全部一致（task/server/main、home/Index.vue、
+  ThresholdConfigPanel.vue、algoCode.ts、CONVENTIONS/PROGRESS、README、docker-compose.yml、.dockerignore、AlarmService.cs）；
+  盒子本地 `env/sdk`（1.6GB 编译 SDK）、`build/`、`docker/lib|fonts`、`models/` 保留。
+- **构建/部署**：因源码路径变更，`rm -rf build/aidetect && cmake -S . -B build/aidetect -DCMAKE_BUILD_TYPE=Release &&
+  cmake --build build/aidetect -j8` 重新配置/编译成功（16:49）；`.work/box_sync_src.ps1` 默认 `RemoteDir` 与
+  `.work/deploy_image.sh` 的 `cd`、`-v` 均改为 `/data/CT/project/ai/gh-aibox-src` 与 `.../gh-aibox-src/models:/models:rw`；
+  `.dockerignore` 增加 `models/`、`web/node_modules/`、`web/dist/`（保留 `build/`，Dockerfile 要 COPY build/aidetect/aidetect）；
+  重建 `aidetect:v1.4.78` 并做 `docker stop -t 5 aidetect_prev; docker start aidetect` 切换（无需重启盒子）。
+- **过程问题**：第一次 deploy 因 `.dockerignore` 忽略 `build/` 导致 `COPY build/aidetect/aidetect` 失败；旧容器（旧 models 挂载）
+  在 16:48 重启时 `/models` 变成空目录（`Load /models/BM1684X/plugins/people.bmodel failed!` / `invalid bmodel`）；修
+  `.dockerignore` 后重建镜像，新容器挂载 `/data/CT/project/ai/gh-aibox-src/models -> /models`，`model loaded`、任务恢复；
+  删除 Docker 自动重建的空 `/data/CT/project/ai/models` 目录。
+- **验证**：`docker inspect aidetect` 挂载为 gh-aibox-src/models；`task reconcile: started=21 failed=0`；AI running 21 = DB
+  status=1 21，无漂移；`docker exec aidetect ls /models/BM1684X/plugins` 有 behavior/crowd/head 等模型；日志
+  `label plates from manifest=17`、模型加载正常。
+- **文档**：CONVENTIONS 新增“源码与部署位置（2026-12-17 起）”；README/SOLUTION/KNOWN-ISSUES/ISC_PROXY/docker-compose 旧路径
+  更新为新路径；新增 ADR-152；本机工作区 `gh-aibox-dev` 为最新完整源码权威区（git main），盒子 `/data/CT/project/ai/gh-aibox-src`
+  为部署/测试源码目录（与工作区跟踪文件同步），模型在 `gh-aibox-src/models`（容器内仍 `/models`）。
 ### 迭代 125 — 2026-12-17 — 抽烟检测行为开关 + 其他配置三表清理/阈值配置重构 + 首页数据与展示修复（v1.4.76/v1.4.77/v1.4.78）
 
 - **需求**（3 项）：① 集团压测任务_08 只开抽烟检测，告警图却出现"玩手机"框且类别为"抽烟"；② 「其他配置」三表清理 6 个 `*_our`

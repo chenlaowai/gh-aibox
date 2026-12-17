@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 125
+iteration: 126
 updated: 2026-12-17
 commit: -
 -->
@@ -10,6 +10,13 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-17 工作区/盒子清理与源码路径统一（八十六，运维）**：工作区删除 `.idea/3/edgeproj/gh-aibox-main/ghidra_*` 等
+  15 个无用目录（保留 .toolchains Node 工具链、.work 部署/测试脚本与备份）；盒子删除 106 个旧 `aidetect:*` 镜像 + 悬空镜像
+  （最终只留 `aidetect:v1.4.78`、`aibox-api:latest`、`nginx`、dotnet 基础镜像 5 个），删除 `gh-aibox-dev-src` 等 7 个旧目录；
+  **最新完整源码统一放在 `/data/CT/project/ai/gh-aibox-src`**（web/api/docs 与工作区一致），部署模型移到
+  **`/data/CT/project/ai/gh-aibox-src/models`**（容器内仍挂载 `/models`）；`.work` 部署脚本、文档、`docker-compose.yml`、
+  `.dockerignore` 已同步；重建 v1.4.78 容器后 21 任务正常。详见 PROGRESS 迭代 126 / ADR-152。工作区 `gh-aibox-dev` 是最新源码
+  权威区，盒子只作部署/构建拷贝。
 - **2026-12-17 行为开关/告警类别 + 其他配置三表 + 首页修复（八十五，v1.4.76/v1.4.77/v1.4.78）**：① 抽烟打电话检测按
   `behavior_enable_smoking/calling/playing` 过滤（未启用行为不检测不画框），smoking_call 告警类别按实际触发的行为
   （抽烟/打电话/玩手机）上报；② 「其他配置」删除 6 个 `*_our` + 人数监控（人头）+ 人员聚集（密度图）数据，告警类别补齐/重归属
@@ -106,6 +113,13 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-17 工作区/盒子清理与源码路径统一（八十六，运维）**：工作区删除 `.idea/3/edgeproj/gh-aibox-main/ghidra_*` 等
+  15 个无用目录（保留 .toolchains Node 工具链、.work 部署/测试脚本与备份）；盒子删除 106 个旧 `aidetect:*` 镜像 + 悬空镜像
+  （最终只留 `aidetect:v1.4.78`、`aibox-api:latest`、`nginx`、dotnet 基础镜像 5 个），删除 `gh-aibox-dev-src` 等 7 个旧目录；
+  **最新完整源码统一放在 `/data/CT/project/ai/gh-aibox-src`**（web/api/docs 与工作区一致），部署模型移到
+  **`/data/CT/project/ai/gh-aibox-src/models`**（容器内仍挂载 `/models`）；`.work` 部署脚本、文档、`docker-compose.yml`、
+  `.dockerignore` 已同步；重建 v1.4.78 容器后 21 任务正常。详见 PROGRESS 迭代 126 / ADR-152。工作区 `gh-aibox-dev` 是最新源码
+  权威区，盒子只作部署/构建拷贝。
 - **2026-12-17 行为开关/告警类别 + 其他配置三表 + 首页修复（八十五，v1.4.76/v1.4.77/v1.4.78）**：① 抽烟打电话检测按
   `behavior_enable_smoking/calling/playing` 过滤（未启用行为不检测不画框），smoking_call 告警类别按实际触发的行为
   （抽烟/打电话/玩手机）上报；② 「其他配置」删除 6 个 `*_our` + 人数监控（人头）+ 人员聚集（密度图）数据，告警类别补齐/重归属
@@ -163,6 +177,8 @@ commit: -
   解码实测仅 10~17fps，无法 25fps 实时。详见 PROGRESS 迭代 110。
 ## 下一步
 
+- **磁盘可再清理项（待确认）**：盒子 `/data/CT/project/ai` 下 196 个旧散落文件（旧 `aidetect_*` 测试二进制、两个旧源码
+  tar 包、旧日志/txt，约 529MB）；工作区 `.work` 内旧 tar 包/测试截图（约 10GB）。需要时可再删。
 - **其他配置/旧告警类别口径**：清理后首页「警告类别比重」只统计当前有效告警类别（旧 未穿救生衣/抽烟/打电话/抽烟行为 的历史
   告警不在其中），「任务警告比重」仍统计全部历史告警；如需两图统一口径可在下轮决定是否迁移历史告警的 type_id。
 - **抽烟打电话检测现场复核**：v1.4.76 起 task_08 只开抽烟时不再出“玩手机”框；建议现场再看一次 打电话/玩手机 告警的类别与图片。
@@ -731,6 +747,8 @@ commit: -
 
 ## 下一步
 
+- **磁盘可再清理项（待确认）**：盒子 `/data/CT/project/ai` 下 196 个旧散落文件（旧 `aidetect_*` 测试二进制、两个旧源码
+  tar 包、旧日志/txt，约 529MB）；工作区 `.work` 内旧 tar 包/测试截图（约 10GB）。需要时可再删。
 - **其他配置/旧告警类别口径**：清理后首页「警告类别比重」只统计当前有效告警类别（旧 未穿救生衣/抽烟/打电话/抽烟行为 的历史
   告警不在其中），「任务警告比重」仍统计全部历史告警；如需两图统一口径可在下轮决定是否迁移历史告警的 type_id。
 - **抽烟打电话检测现场复核**：v1.4.76 起 task_08 只开抽烟时不再出“玩手机”框；建议现场再看一次 打电话/玩手机 告警的类别与图片。
