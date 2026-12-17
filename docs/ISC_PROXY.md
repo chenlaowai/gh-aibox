@@ -17,10 +17,10 @@ commit: -
 
 ## 部署代理（在 10.10.206.25）
 
-只允许在 `/data/CT/project/ai/gh-aibox-dev` 下生成文件：
+只允许在 `/data/CT/project/ai/gh-aibox-src` 下生成文件：
 
 ```bash
-cd /data/CT/project/ai/gh-aibox-dev
+cd /data/CT/project/ai/gh-aibox-src
 # 从开发仓库复制 tools/isc_https_proxy.py、tools/isc_rtsp_proxy.py
 nohup python3 isc_https_proxy.py > isc_https_proxy.log 2>&1 &
 nohup python3 isc_rtsp_proxy.py > isc_rtsp_proxy.log 2>&1 &
@@ -54,7 +54,7 @@ Compose 已在 `docker/docker-compose.yml` 中设置这两个环境变量。任�
 TCP 转发（只在 .25 上，与 10443/10444 同一个代理脚本）：
 
 ```bash
-cd /data/CT/project/ai/gh-aibox-dev
+cd /data/CT/project/ai/gh-aibox-src
 # 从仓库复制 tools/isc_rtmp_proxy.py
 nohup python3 tools/isc_rtmp_proxy.py > isc_rtmp_proxy.log 2>&1 &
 ss -ltn | grep 10445

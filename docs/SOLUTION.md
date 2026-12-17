@@ -319,7 +319,7 @@ gh-aibox-dev/
 - 多阶段：
   - builder：`ubuntu:20.04`（aarch64）+ `build-essential cmake libboost-all-dev libssl-dev`，编译服务；
   - runtime：`ubuntu:20.04` + 运行库（Boost/OpenSSL 运行包）+ 从 `env/sdk` 复制 libsophon/mw/sail + 服务二进制。
-- 模型不放进镜像：`/models` 挂载宿主机 `/data/CT/project/ai/models`；`/data` 挂载告警存储。
+- 模型不放进镜像：`/models` 挂载宿主机 `/data/CT/project/ai/gh-aibox-src/models`；`/data` 挂载告警存储。
 - 设备：`/dev/bmdev-ctl`、`/dev/bm-tpu0`、`/dev/bm-vpp`、`/dev/bm-tach-0`、`/dev/jpu`、`/dev/vpu` 等；必要时 `privileged: true`。
 - 网络：`network_mode: host`（后端/RTSP/前端都在内网），端口 9000。
 - 环境变量：`AIDETECT_JWT_SECRET`、`BACKEND_BASE_URL`、`MODEL_ROOT`、`DATA_ROOT`（默认 `/data/CT/project/ai/inference/save`）、`HTTP_PORT`、`WS_PORT`、`LOG_LEVEL`。

@@ -13,15 +13,15 @@ commit: -
 ### KI-001 INT8 反光衣 bmodel 分类输出全为 0，FP16 正常
 
 - 现象：用盒子上的 `yolov11s_int8_1b_back_reflectivejacket_1.bmodel` 推理，输出 `class_max=0.000000 class_nonzero=0`，8400 个 anchor 的两个分类列全是 0，因此 demo 一个框都出不来。FP16 新权重 `yolov11s_fp16_1b_back_reflectivejacket_1.bmodel` 在同一张图、同一套 letterbox 下 `class_max=0.913574`，62 个 anchor 超过 0.25。
-- 复现（在盒子 `/data/CT/project/ai/gh-aibox-dev` 下）：
+- 复现（在盒子 `/data/CT/project/ai/gh-aibox-src` 下）：
   ```bash
   python3 tests/yolov11_official_demo/probe_model.py \
-    --model /data/CT/project/ai/models/BM1684X/yolov11s_int8_1b_back_reflectivejacket_1.bmodel \
+    --model /data/CT/project/ai/gh-aibox-src/models/BM1684X/yolov11s_int8_1b_back_reflectivejacket_1.bmodel \
     --image tests/yolov11_official_demo/data/images/reflective_jacket_1280x720.jpg --norm 1
   # 输出：output_shape=(8400, 6) class_max=0.000000 class_nonzero=0 anchors>conf=0
 
   python3 tests/yolov11_official_demo/probe_model.py \
-    --model /data/CT/project/ai/models/BM1684X/yolov11s_fp16_1b_back_reflectivejacket_1.bmodel \
+    --model /data/CT/project/ai/gh-aibox-src/models/BM1684X/yolov11s_fp16_1b_back_reflectivejacket_1.bmodel \
     --image tests/yolov11_official_demo/data/images/reflective_jacket_1280x720.jpg --norm 255
   # 输出：output_shape=(8400, 6) class_max=0.913574 class_nonzero=814 anchors>conf=62
   ```

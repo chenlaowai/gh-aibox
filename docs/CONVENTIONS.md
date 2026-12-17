@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 116
-updated: 2026-12-14
+iteration: 126
+updated: 2026-12-17
 commit: -
 -->
 
@@ -8,6 +8,13 @@ commit: -
 
 > 这里只写**和默认习惯不一样**的地方。默认习惯通常是对的，AI 出错大多错在"这个项目的特殊约定"上。
 
+## 源码与部署位置（2026-12-17 起）
+
+- **最新完整源码**：本机工作区 `E:\cjs\CT\LM\Project\dsh_7\gh-aibox-dev`（git 仓库，`main`）；AI `src/`、前端 `web/`、后端 `api/`、`docs/`、`docker/` 都在这里，改完先提交到这里。
+- **盒子部署/测试源码**：`/data/CT/project/ai/gh-aibox-src`（原 `/data/CT/project/ai/gh-aibox-dev-src/gh-aibox-dev` 已删除）；该目录与工作区 `gh-aibox-dev` 的跟踪文件同步（`git archive HEAD` 覆盖），`env/sdk`、`build/`、`models/` 是盒子本地生成/数据目录，不提交 git。
+- **模型**：`/data/CT/project/ai/gh-aibox-src/models`（原 `/data/CT/project/ai/models` 已移入）；容器内仍挂载为 `/models`（`deploy_image.sh` / `docker/docker-compose.yml` 已改）。
+- **保留的数据目录**：`/data/CT/project/ai/inference`（告警图/视频，约 27GB）、`/data/CT/project/ai/test`（参考项目）；旧的 `gh-aibox-dev-src`、`gh-aibox-dev`、`aibox-proxy-68`、`bin`、`labels_new`、`leftover_src_20261119`、`models.bak_before_68deploy` 已清理。
+- **部署脚本**：`.work/box_sync_src.ps1`（同步 `src/` 到盒子，默认 `RemoteDir=/data/CT/project/ai/gh-aibox-src`）、`.work/deploy_image.sh`（在盒子 `gh-aibox-src` 下构建并创建容器，挂载 `gh-aibox-src/models`）。
 ## 技术栈与版本
 
 - 语言 / 标准：官方 demo 与 sail 源码按 C++14；**新服务端代码用 C++17**，不要为了复用 demo 把新代码降回 C++14。
@@ -23,7 +30,7 @@ commit: -
 厂商包来自工作区 `reference/release/`，上传到盒子：
 
 ```
-/data/CT/project/ai/gh-aibox-dev/env/packages/
+/data/CT/project/ai/gh-aibox-src/env/packages/
   libsophon_soc_0.5.3_aarch64.tar.gz
   sophon-mw-soc_0.15.0_aarch64.tar.gz
   sophon-sail_3.11.0.tar.gz
@@ -74,7 +81,7 @@ bash env/test_sail.sh
 
 ## 命令
 
-| 用途 | 命令（在盒子 `/data/CT/project/ai/gh-aibox-dev` 下） |
+| 用途 | 命令（在盒子 `/data/CT/project/ai/gh-aibox-src` 下） |
 |---|---|
 | 首次安装 SDK | `bash env/setup_sdk.sh` |
 | 加载环境 | `source env/env.sh` |
@@ -86,7 +93,7 @@ bash env/test_sail.sh
 | 运行 C++ 服务 | `source env/env.sh && ./build/aidetect/aidetect`（需 `AIDETECT_JWT_SECRET`） |
 | 服务接口冒烟 | `curl -H "Authorization: Bearer <token>" http://127.0.0.1:9000/get_occupancy` |
 | 构建 Docker 镜像 | `docker build -t aidetect:dev -f docker/Dockerfile .` |
-| 运行 Docker | `docker run -d --name aidetect --privileged --network host -e AIDETECT_JWT_SECRET=... -v /data/CT/project/ai/models:/models:ro ... aidetect:dev` |
+| 运行 Docker | `docker run -d --name aidetect --privileged --network host -e AIDETECT_JWT_SECRET=... -v /data/CT/project/ai/gh-aibox-src/models:/models:ro ... aidetect:dev` |
 | Compose 部署 | `export AIDETECT_JWT_SECRET=... && docker compose -f docker/docker-compose.yml up -d` |
 | Compose 状态 | `docker compose -f docker/docker-compose.yml ps` |
 | 36 路压测 | 本地 640×360 视频 + 36 个 taskId；`AIDETECT_PREVIEW_INTERVAL_MS=500 AIDETECT_MAX_INSTANCES=2` |
@@ -107,7 +114,7 @@ bash env/test_sail.sh
 | `OPENCV_HOME` | `$SOPHON_SDK_ROOT/.../sophon-opencv_0.15.0` | 是 | mw opencv |
 | `SAIL_HOME` | `$SOPHON_SDK_ROOT/sophon-sail` | 是 | sail 库/头文件 |
 | `SAIL_DIR` | `$SAIL_HOME/lib/cmake` | 是 | CMake 查找 sail 用 |
-| `MODEL` | `/data/CT/project/ai/models/BM1684X/yolov11s_fp16_1b_back_reflectivejacket_1.bmodel`（优先）；测试副本/旧 FP16 回退 | 否 | `run.sh` 可覆盖的模型路径 |
+| `MODEL` | `/data/CT/project/ai/gh-aibox-src/models/BM1684X/yolov11s_fp16_1b_back_reflectivejacket_1.bmodel`（优先）；测试副本/旧 FP16 回退 | 否 | `run.sh` 可覆盖的模型路径 |
 
 - 服务端口：AI 服务 HTTP/WS 都在 `9000`；合流 id `all_1..all_4`。
 - 服务端实际环境变量：`AIDETECT_JWT_SECRET`（必填，HS256 secret）、`AIDETECT_CONFIG_BASE`（默认 `http://10.10.206.68`；旧 `.25` 当前从盒子不可达）、`AIDETECT_REPORT_BASE`（默认 `http://127.0.0.1`）、`AIDETECT_MODEL_ROOT`、`AIDETECT_DATA_ROOT`、`AIDETECT_TMP_ROOT`、`AIDETECT_PORT`（9000）、`AIDETECT_FONT`、`AIDETECT_CONFIG_FILE`（仅本地 mock）、`AIDETECT_MAX_INSTANCES`（默认 2）、`AIDETECT_MODEL_IDLE_SECONDS`（默认 120）、`AIDETECT_MAX_HIGHRES_TASKS`（默认 12）、`AIDETECT_PREVIEW_WIDTH/HEIGHT`（可选，默认按源 1080p 只缩不放）、`AIDETECT_TILE_WIDTH/HEIGHT`（默认 640×360）、`AIDETECT_PREVIEW_INTERVAL_MS`（默认 100，即 10fps 上限）、`AIDETECT_NO_PREVIEW`（关闭预览编码，压测用）、`AIDETECT_ALARM_RING`（1=multi 模式用时间戳包环，默认 0）、`AIDETECT_REC_RING_MB`（包环上限，默认 32 MB）、`AIDETECT_ISC_PROTOCOL`（强制 isc 协议，默认用 URL 的 protocol）、`AIDETECT_ISC_RTMP_PROXY`（rtmp host:port 转发）、`AIDETECT_ISC_ALLOW_DIRECT_RTMP`（允许直连 1935）、`AIDETECT_ALARM_BIAS_MS`（包环取窗相对告警时刻的偏移，网关模式默认 0）、`AIDETECT_DEBUG`（开启 `/debug/trigger_alarm`、`/debug/scheduler`）、`AIDETECT_NO_DUMP`/`AIDETECT_DISABLE_AGG`（仅测试）。

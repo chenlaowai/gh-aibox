@@ -793,7 +793,7 @@ commit: -
 以下命令在 AI 盒子（`ssh linaro@10.10.206.68`）上执行：
 
 ```bash
-cd /data/CT/project/ai/gh-aibox-dev
+cd /data/CT/project/ai/gh-aibox-src
 source env/env.sh
 
 # 编译服务（首次或改代码后）
@@ -813,7 +813,7 @@ curl -s -H "Authorization: Bearer <token>" http://127.0.0.1:9000/get_occupancy
 Docker（推荐 Compose；v2.29.7 已安装）：
 
 ```bash
-cd /data/CT/project/ai/gh-aibox-dev
+cd /data/CT/project/ai/gh-aibox-src
 export AIDETECT_JWT_SECRET='<secret>'
 docker compose -f docker/docker-compose.yml up -d
 docker compose -f docker/docker-compose.yml ps
@@ -825,7 +825,7 @@ docker compose -f docker/docker-compose.yml ps
 docker build -t aidetect:dev -f docker/Dockerfile .
 docker run -d --name aidetect --privileged --network host \
   -e AIDETECT_JWT_SECRET='<secret>' \
-  -v /data/CT/project/ai/models:/models:ro \
+  -v /data/CT/project/ai/gh-aibox-src/models:/models:ro \
   -v /data/CT/project/ai/inference/save:/data/CT/project/ai/inference/save \
   -v /data/CT/project/ai/inference/video_transtation:/data/CT/project/ai/inference/video_transtation \
   aidetect:dev

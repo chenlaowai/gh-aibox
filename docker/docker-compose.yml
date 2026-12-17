@@ -33,10 +33,9 @@ services:
       # camera; 0 = pure source rate.
       AIDETECT_FILE_MAX_FPS: "0"
     volumes:
-      - /data/CT/project/ai/models:/models:ro
+      - /data/CT/project/ai/gh-aibox-src/models:/models:ro
       - /data/CT/project/ai/inference/save:/data/CT/project/ai/inference/save
       - /data/CT/project/ai/inference/video_transtation:/data/CT/project/ai/inference/video_transtation
-
 
 
 
