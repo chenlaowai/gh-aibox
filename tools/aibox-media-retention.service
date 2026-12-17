@@ -1,0 +1,8 @@
+[Unit]
+Description=AIBOX alarm media retention purge (orphan images/videos/temp older than RecordKeepAlarmInfo days)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /data/CT/project/ai/gh-aibox-src/tools/purge_orphan_media.py
+Nice=10

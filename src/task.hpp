@@ -6421,6 +6421,25 @@ private:
             }
         }
     }
+    // 2026-12-17 (v1.4.79): the .NET API resolves alarm media paths relative
+    // to its Storage root (/app/wwwroot, bind-mounted from DATA_ROOT):
+    //   * AlarmService.DeleteSystemAlarmEventAsync deletes the files named in
+    //     tb_alarm after RecordKeepAlarmInfo days;
+    //   * AlarmReportingWorker.GetPhysicalPath combines relative paths with
+    //     WebRootPath.
+    // Reporting absolute host paths (the old behavior) made LocalDrive.Exists
+    // throw ArgumentOutOfRangeException in PathUtils.Combine, so the alarm
+    // image/video files were never deleted and platform reporting had no
+    // media.  Report "<task>/<model>/img|video/<file>" instead.
+    std::string report_media_path(const std::string& p) const {
+        const std::string& root = app_.data_root;
+        if (p.size() > root.size() && p.compare(0, root.size(), root) == 0) {
+            std::string rel = p.substr(root.size());
+            const size_t first = rel.find_first_not_of("/\\");
+            if (first != std::string::npos) return rel.substr(first);
+        }
+        return p;
+    }
     void save_alarm(ModelRuntime& rt, const std::vector<Detection>& dets, int count,
                     sail::BMImage& frame, sail::Bmcv& bmcv,
                     const std::string& alarm_type = std::string()) {
@@ -6503,8 +6522,14 @@ private:
             alarm_type.empty() ? rt.spec->report_content : alarm_type;
         report["report_num"] = std::to_string(count);
         report["time"] = now_readable();
-        report["image"] = img_path;
-        report["video"] = "";
+        report["image"] = report_media_path(img_path);
+        // 2026-12-17 (v1.4.79): never report an empty video path.  The .NET
+        // AlarmService cleanup calls FileService.Delete(VideoPath) for every
+        // expired row, and LocalDrive.Exists("") throws ArgumentOutOfRangeException
+        // inside PathUtils.Combine (aborting the cleanup loop -> image/video
+        // files were never reclaimed).  "no-video.mp4" is a relative marker
+        // that cannot exist under DATA_ROOT; the UI treats it as "no video".
+        report["video"] = "no-video.mp4";
         log_warn(cfg_.task_id + " ALARM model=" + model_name + " count=" +
                  std::to_string(count) + " img=" + img_path);
         // Global recording window (参数配置: 视频录制时长 / 回溯比例), production
@@ -6786,7 +6811,7 @@ private:
     }
     void run_finalize(PendingVideo pv) {
         auto finish = [&](const std::string& video) {
-            if (!video.empty()) pv.report["video"] = video;
+            if (!video.empty()) pv.report["video"] = report_media_path(video);
             if (alarm_cb_) alarm_cb_(cfg_.task_id, pv.report);
             std::lock_guard<std::mutex> lk(pending_mu_);
             // Only clear the entry this call owns; a newer alarm may already
@@ -7162,8 +7187,6 @@ private:
     std::atomic<bool> font_ok_{false};
 };
 }  // namespace aidetect
-
-
 
 
 

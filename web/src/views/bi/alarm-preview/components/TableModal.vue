@@ -28,6 +28,14 @@ interface Emits {
 
 const modalData = ref<API.GetAlarmDetailResult | null>(null)
 const { loading, startLoading, endLoading } = useLoading(false)
+// v1.4.79: the AI reports this marker instead of an empty video path (the
+// .NET retention cleanup cannot handle empty paths); hide the video element
+// when the marker is present.
+const NO_VIDEO_MARKER = 'no-video.mp4'
+const hasVideo = computed(() => {
+  const p = modalData.value?.videoPath || ''
+  return !!p && !p.endsWith(NO_VIDEO_MARKER)
+})
 
 // 使用autofit适配hooks
 const { drawerWidth, onDrawerVisible } = useAutofitDrawer(730)
@@ -161,7 +169,8 @@ watch(
           <div class="detail-row">
             <span class="detail-label">视频预览：</span>
             <div class="detail-value relative h-[200px] w-full">
-              <video :src="modalData.videoPath || ''" controls class="h-full" />
+              <video v-if="hasVideo" :src="modalData.videoPath || ''" controls class="h-full" />
+              <span v-else class="text-white/60">无视频</span>
             </div>
           </div>
         </div>

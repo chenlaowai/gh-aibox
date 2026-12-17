@@ -6,7 +6,14 @@ tests/**/bin/
 tests/**/results/
 tests/**/models/
 models/
+inference/
 web/node_modules/
 web/dist/
+web/
+docs/
+api/
+src/
+tests/
+tools/
 .git/
 *.log

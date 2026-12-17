@@ -1,9 +1,13 @@
-// Alarm media files are written by the AI service to
-// /data/CT/project/ai/inference/save/<task>/<algo>/{img,video}/...
-// The dotnet API exposes that directory as its wwwroot under /aibox/, so the
-// browser URL is /aibox/<relative path>.  The old code used /data/... directly,
-// which nginx's SPA fallback answered with index.html (HTTP 200 text/html), so
-// every alarm image/video appeared broken.
+// Alarm media files are written by the AI service under DATA_ROOT
+// (<...>/inference/save/<task>/<algo>/{img,video}/...).  Since v1.4.79 the AI
+// reports paths relative to that root (e.g. <task>/<algo>/img/x.jpg) because
+// the dotnet API resolves them against its Storage root (/app/wwwroot, mounted
+// from the same directory) for cleanup/reporting.  The dotnet API also exposes
+// that directory under /aibox/, so the browser URL is /aibox/<relative path>.
+// Legacy rows may still hold absolute /data/.../inference/save/... paths; both
+// forms are handled here.  (The old code used /data/... directly, which nginx's
+// SPA fallback answered with index.html (HTTP 200 text/html), so every alarm
+// image/video appeared broken.)
 const MEDIA_ROOT = '/data/CT/project/ai/inference/save/'
 const SAVE_MARKER = '/inference/save/'
 

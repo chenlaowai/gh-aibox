@@ -34,9 +34,8 @@ services:
       AIDETECT_FILE_MAX_FPS: "0"
     volumes:
       - /data/CT/project/ai/gh-aibox-src/models:/models:ro
-      - /data/CT/project/ai/inference/save:/data/CT/project/ai/inference/save
-      - /data/CT/project/ai/inference/video_transtation:/data/CT/project/ai/inference/video_transtation
-
+      - /data/CT/project/ai/gh-aibox-src/inference/save:/data/CT/project/ai/inference/save
+      - /data/CT/project/ai/gh-aibox-src/inference/video_transtation:/data/CT/project/ai/inference/video_transtation
 
 
 
