@@ -11,6 +11,7 @@ import {
   type AlgoCardDef,
   type AlgoParam,
 } from '@/constants/algoConfigCatalog'
+import { inferAlgoCode } from '@/constants/algoCode'
 
 interface AlgoOption {
   id: string
@@ -60,50 +61,6 @@ const visibleAlgos = computed(() => (props.algos || []).filter(a => a.id))
 
 const selectedSet = computed(() => new Set(selected.value || []))
 
-// Dropdown DTO 只有 Id/Name/Sort，没有 code。这里用「DB 参数特征」反推算法 code
-// （比按中文名匹配稳），历史算法再用名称兜底。
-const LEGACY_NAME_CODE: Record<string, string> = {
-  '人员检测_our': 'person',
-  '反光衣检测(常规)_our': 'reflectivejacket',
-  '反光衣检测（常规）_our': 'reflectivejacket',
-  '安全帽检测_our': 'safetyhelmet',
-  '抽烟检测_our': 'cigarette',
-  '救生衣检测_our': 'lifejacket',
-  '反光衣检测(空对地)_our': 'reflectivejacket_sky',
-  '反光衣检测（空对地）_our': 'reflectivejacket_sky',
-  '人数监控（人头）': 'head_count',
-  '人数监控(人头)': 'head_count',
-  // 2026-12-11: the old 4-class helmet now uses the reference parameter codes
-  // (conf_thresh / keep_sec / repeat_sec), so the helmet_3cls_no_helmet* probe
-  // below no longer matches and the card vanished from 编辑任务.  Match by the
-  // .NET name (the dropdown has no code field) as a stable fallback.
-  '安全帽检测': 'helmet',
-}
-
-function inferAlgoCode(name: string, rows: any[]): string {
-  const codes = rows.map(r => String(r.code || ''))
-  const has = (re: RegExp) => codes.some(c => re.test(c))
-  if (has(/^safety_jacket_/)) return 'boat_life_jacket'
-  if (has(/^helmet_v3/) || codes.includes('no_helmet_det_threshold') || codes.includes('helmet_det_threshold')) return 'helmet_v3'
-  if (has(/^helmet_3cls_no_vest/)) return 'vest'
-  if (has(/^helmet_3cls_no_helmet/)) return 'helmet'
-  // Old 4-class helmet with the reference codes: conf/nms/exceed + keep_sec +
-  // repeat_sec + crop_ratio (vest carries helmet_3cls_no_vest_* and is matched
-  // above, helmet_v3 carries helmet_v3_* / *_det_threshold and is matched
-  // earlier as well).
-  if (codes.includes('crop_ratio') && codes.includes('conf_thresh') &&
-      !has(/^helmet_v3/) && !has(/^safety_jacket_/))
-    return 'helmet'
-  if (has(/^behavior_enable/) || has(/^people_ciga/) || codes.includes('calling_max_sec')) return 'smoking_call'
-  if (has(/^cluster_/)) return 'people_gather'
-  if (has(/^crowd_/)) return 'crowd_head'
-  if (codes.includes('threshold_for_people') && codes.includes('exceed_num') && codes.includes('conf_thresh') && codes.length <= 3) {
-    // 仅 people 底座参数的老算法不单独成卡（由人员底座卡片承载）。
-    return ''
-  }
-  return LEGACY_NAME_CODE[name] || ''
-}
-
 function savedRowsFor(algoId: string): any[] {
   const t = props.taskAlgo || []
   const hit = t.find(x => x.algoId === algoId)
@@ -127,6 +84,17 @@ function numberValue(v: any, p: AlgoParam): number {
 function fmt(value: number | boolean): string {
   if (typeof value === 'boolean') return value ? '1' : '0'
   return String(value)
+}
+
+// 2026-12-17 (v1.4.76): 新任务未保存过参数时，初值取自「其他配置-阈值配置」
+// （tb_algo_config 的 config_value），不再只认前端目录里的默认值；没有 DB 行时
+// 才回退到目录默认值。bool 兼容 "1" / "1.0" / "true"。
+function boolValue(v: any): boolean {
+  return ['1', '1.0', 'true', 'True'].includes(String(v))
+}
+
+function dbValueOf(p: AlgoParam, v: any): number | boolean {
+  return p.kind === 'switch' ? boolValue(v) : numberValue(v, p)
 }
 
 function normalizeDbRow(c: any): any {
@@ -185,7 +153,18 @@ async function rebuild() {
   const nextCards: CardState[] = []
   const nextLegacy: LegacyCardState[] = []
 
-  // 人员底座：任务里任一算法的 threshold_for_people 等即为当前值。
+  // 人员底座 configId / 初值从任一算法的 DB 参数行里取（同一 code 所有算法一致）。
+  const peopleDb: Record<string, any> = {}
+  for (const a of list) {
+    const rows = rowsById.get(a.id) || []
+    for (const r of rows) {
+      const code = String(r.code || '')
+      if (code && !peopleDb[code] && PEOPLE_BASE_CARD.params.some(p => p.code === code))
+        peopleDb[code] = r
+    }
+  }
+
+  // 人员底座：任务里任一算法的 threshold_for_people 等即为当前值；新任务取阈值配置初值。
   let peopleSaved = new Map<string, any>()
   for (const s of savedAll) {
     const m = savedByCode(s.valueConfig || [])
@@ -196,26 +175,23 @@ async function rebuild() {
   }
   for (const p of PEOPLE_BASE_CARD.params) {
     const s = peopleSaved.get(p.code)
-    if (s) people[p.key] = p.kind === 'switch' ? (String(s.configValue) === '1' || String(s.configValue) === 'true') : numberValue(s.configValue, p)
+    if (s) people[p.key] = p.kind === 'switch' ? boolValue(s.configValue) : numberValue(s.configValue, p)
+    else if (peopleDb[p.code]?.configValue !== undefined) people[p.key] = dbValueOf(p, peopleDb[p.code].configValue)
     else people[p.key] = defaultValueOf(p)
   }
 
   // 算法卡片：按目录顺序 + 后端可用性。
-  const peopleDb: Record<string, any> = {}
   for (const def of ALGO_CATALOG) {
     const hit = byCode.get(def.code)
     if (!hit) continue
     const dbMap: Record<string, any> = {}
     hit.rows.forEach((r: any) => { if (r.code) dbMap[String(r.code)] = r })
-    // 人员底座 configId 从任一算法里取（code 相同）。
-    for (const p of PEOPLE_BASE_CARD.params) {
-      if (!peopleDb[p.code] && dbMap[p.code]) peopleDb[p.code] = dbMap[p.code]
-    }
     const saved = savedByCode(savedRowsFor(hit.id))
     const values: Record<string, number | boolean> = {}
     for (const p of def.params) {
       const s = saved.get(p.code)
-      if (s) values[p.key] = p.kind === 'switch' ? (String(s.configValue) === '1' || String(s.configValue) === 'true') : numberValue(s.configValue, p)
+      if (s) values[p.key] = p.kind === 'switch' ? boolValue(s.configValue) : numberValue(s.configValue, p)
+      else if (dbMap[p.code]?.configValue !== undefined) values[p.key] = dbValueOf(p, dbMap[p.code].configValue)
       else values[p.key] = defaultValueOf(p)
     }
     nextCards.push({ def, id: hit.id, enabled: selectedSet.value.has(hit.id), values, dbRows: dbMap })

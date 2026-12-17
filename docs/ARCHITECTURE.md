@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 116
-updated: 2026-12-14
+iteration: 125
+updated: 2026-12-17
 commit: -
 -->
 
@@ -104,6 +104,14 @@ env/sdk/
 - `server.hpp`：线程/连接 Beast HTTP + WebSocket；`StreamHub` 按 taskId 广播并统计订阅需求（`note_subscribe/note_unsubscribe/wanted`）；`Aggregator` 4 组×9 槽位，仅在有订阅者时工作：**实时瓦片由任务 `image_copy_to` 直接写进合流画布**（`update_frame`，对齐生产 `MergeInstance::onChannelImageArrived`），合流线程每帧只做 **1 次** JPEG 编码（`bmcv.imencode`，实际是 toMAT+CPU libjpeg）；状态卡片仍以 JPEG 提交、按指针变化只解码一次；Task/Aggregator 的 JPEG 调用用全局 `jpeg_hw_mutex()` 串行化；`TaskManager` 拉后端配置、启停任务、**按 group0.slot0→…→group3.slot8 首空分配**（停止只清自己的槽，新任务填回空槽，不搬已有画面），启动失败（无槽位/拉配置失败）返回 **HTTP 409** 让 .NET 后端不把任务置为 Running；注入预览路由；`get_occupancy`。
 - 宿主侧 `tools/aidetect_watchdog.sh` + systemd timer：探 9000/health，连续失败先 `docker restart`、仍失败 sync 后 `sysrq-b`（ADR-102）；部署走“新容器 + 旧容器改名 restart=no + sysrq 重启”。\n- `docker/`：基于 `aibox-api:latest`（Debian 12）的离线镜像；拷贝 SDK/OpenSSL 1.1；补 `/opt/sophon/libsophon-current` 软链；`--privileged --network host` 运行；Compose v2.29.7 已安装。
 
+- 前端（2026-12-17）：其他配置的阈值配置改为 `web/src/views/bi/other-config/ThresholdConfigPanel.vue`（人员底座 + 每算法卡片，
+  数值/开关控件来自 `constants/algoConfigCatalog.ts`，保存走 `PUT /api/AlgoConfig/UpdateAlgoConfig`）；`AlgoConfigCards`
+  新任务初值改取 `GET /api/AlgoMode/GetAlgoModelConfig` 返回的 `configValue`，`inferAlgoCode` 移到 `constants/algoCode.ts` 共用。
+  首页（`views/bi/home/Index.vue`）的现场告警图片改走 `alarm-preview/media.ts#resolveAlarmMediaUrl`，设备标识优先取 AI
+  `/get_occupancy.device_mac`，任务警告比重图 top8+其他横向柱（`TaskLineChart.vue`）。
+- `server.hpp`（2026-12-17）：`/get_occupancy` 新增 `device_mac`（宿主机 eth0 MAC 去冒号大写；AI 容器 `--network host`）；
+  `task.hpp` 行为分支按 `behavior_enable_*` 过滤并支持 `save_alarm(..., alarm_type)` 按触发行为上报 smoking_call 类别；
+  `main.cpp` 预览看门狗要求上一 30s tick 也有观看者才回收进程。
 ### 当前服务数据流
 
 1. `POST /task/start` → `TaskManager::fetch_config`（后端 `TaskAlgoConfigDetail`，本地可用 `AIDETECT_CONFIG_FILE`）→ 分配 `(group,slot)` → 创建 `Task` 线程。

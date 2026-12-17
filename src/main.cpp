@@ -151,11 +151,16 @@ int main(int argc, char** argv) {
             // published for 2 minutes.  Idle boxes (no group viewers) are left
             // alone so this never turns into a restart loop.
             {
+                // 2026-12-17 (v1.4.78): only recycle when viewers were already
+                // present at the previous 30s tick.  A viewer reconnecting after
+                // >2 min with no preview made lastPublishAgeMs stale and recycled
+                // a perfectly healthy process (seen 11:23:27 on v1.4.77).
+                static bool prev_group_wanted = false;
                 bool group_wanted = false;
                 for (int gi = 1; gi <= 4; ++gi)
                     if (hub.wanted("all_" + std::to_string(gi))) group_wanted = true;
                 const int64_t pub_age = aggregator.lastPublishAgeMs();
-                if (group_wanted && pub_age > 120000) {
+                if (group_wanted && prev_group_wanted && pub_age > 120000) {
                     log_warn("preview stalled: no merged frame for " +
                              std::to_string(pub_age / 1000) +
                              "s with viewers; recycling process");
@@ -168,6 +173,7 @@ int main(int argc, char** argv) {
                         _exit(1);
                     }).detach();
                 }
+                prev_group_wanted = group_wanted;
             }
             int dmabuf = 0;
             try {

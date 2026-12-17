@@ -2569,17 +2569,29 @@ private:
                     if (!overlaps_call) rest_phones.push_back(d);
                 }
                 const bool playing = !rest_phones.empty();
-                if (!smoking && !calling && !playing) continue;
-                // One person box carries one behaviour: 抽烟 > 打电话 > 玩手机.
+                // 2026-12-17 (v1.4.76): honour the three per-behaviour enable
+                // switches.  This crop loop used to mark every detected
+                // behaviour as a target regardless of behavior_enable_*; task_08
+                // had only smoking enabled yet still alarmed on a 玩手机 box and
+                // reported the category as 抽烟 (KI-083).  Pick the highest
+                // priority ENABLED behaviour.
+                const bool en_smoking = rt->config.behavior_enable_smoking;
+                const bool en_calling = rt->config.behavior_enable_calling;
+                const bool en_playing = rt->config.behavior_enable_playing;
+                const bool use_smoking = en_smoking && smoking;
+                const bool use_calling = !use_smoking && en_calling && calling;
+                const bool use_playing = !use_smoking && !use_calling && en_playing && playing;
+                if (!use_smoking && !use_calling && !use_playing) continue;
+                // One person box carries one behaviour: 抽烟 > 打电话 > 玩手机。
                 Detection d = p;
                 d.target = true;
-                if (smoking) {
+                if (use_smoking) {
                     d.class_id = 4;
                     d.label = "抽烟";
                     d.score = 0.0f;
                     for (auto& c : cigs) d.score = std::max(d.score, c.score);
                     d.keep_sec_override = rt->config.smoking_keep_sec;
-                } else if (calling) {
+                } else if (use_calling) {
                     d.class_id = 3;
                     d.label = "打电话";
                     d.score = 0.0f;
@@ -2624,7 +2636,7 @@ private:
                     ab.label = text;
                     attr_boxes.push_back(std::move(ab));
                 };
-                if (smoking && !cig_label.empty()) {
+                if (use_smoking && !cig_label.empty()) {
                     if (best_hand) {
                         add_attr(*best_hand, cig_label);
                         if (best_cig && det_iou(*best_hand, *best_cig) <= 0.6f)
@@ -2633,8 +2645,8 @@ private:
                         add_attr(*best_cig, cig_label);
                     }
                 }
-                if (playing && best_phone) add_attr(*best_phone, "手机");
-                if (calling && best_call) add_attr(*best_call, "拨打");
+                if (use_playing && best_phone) add_attr(*best_phone, "手机");
+                if (use_calling && best_call) add_attr(*best_call, "拨打");
             }
             beh = dedup_dets(std::move(beh));
             // Smoking/calling is a per-person event. The behaviour classifier
@@ -3648,7 +3660,10 @@ private:
                         // report: "告警图片怎么都变成蓝色了").
                         d.confirmed = true;
                         d.pending = false;
-                        if (!file_source_) save_alarm(rt, dets, count, frame, bmcv);
+                        if (!file_source_)
+                            save_alarm(rt, dets, count, frame, bmcv,
+                                       rt.spec->name == "smoking_call" && !d.label.empty()
+                                           ? d.label : std::string());
                     }
                 }
             } else if (st.confirmed && alarm_due) {
@@ -3667,7 +3682,10 @@ private:
                 // sync_alarm_flags() also syncs the other detections.
                 d.confirmed = true;
                 d.pending = false;
-                if (!file_source_) save_alarm(rt, dets, count, frame, bmcv);
+                if (!file_source_)
+                    save_alarm(rt, dets, count, frame, bmcv,
+                               rt.spec->name == "smoking_call" && !d.label.empty()
+                                   ? d.label : std::string());
             }
             d.confirmed = st.confirmed;
             d.pending = !st.confirmed;
@@ -6404,7 +6422,8 @@ private:
         }
     }
     void save_alarm(ModelRuntime& rt, const std::vector<Detection>& dets, int count,
-                    sail::BMImage& frame, sail::Bmcv& bmcv) {
+                    sail::BMImage& frame, sail::Bmcv& bmcv,
+                    const std::string& alarm_type = std::string()) {
         // One alarm at a time per task.  detect() runs on the infer thread while
         // /debug/trigger_alarm is handled on the decode thread; both call
         // save_alarm, so pending_ / the packet-ring request / the shared stamp
@@ -6477,7 +6496,11 @@ private:
         Json report;
         report["task_id"] = cfg_.task_id;
         report["model_name"] = model_name;
-        report["report_content"] = rt.spec->report_content;
+        // 2026-12-17 (v1.4.76): the behaviour algorithm has three alarm
+        // categories (抽烟/打电话/玩手机); report the behaviour that actually
+        // triggered this alarm instead of always the spec default "抽烟".
+        report["report_content"] =
+            alarm_type.empty() ? rt.spec->report_content : alarm_type;
         report["report_num"] = std::to_string(count);
         report["time"] = now_readable();
         report["image"] = img_path;

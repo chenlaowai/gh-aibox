@@ -105,7 +105,7 @@ function updateChart() {
       max: props.data.maxValue || 100,
       axisLine: { show: false },
       axisTick: { show: false },
-      axisLabel: { color: '#676F86FF', fontSize: 12 },
+      axisLabel: { color: '#9AA5BEFF', fontSize: 12 },
       splitLine: { lineStyle: { color: 'rgba(255,255,255,0.12)', type: 'dashed' } },
     },
     series: seriesList,

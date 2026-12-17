@@ -692,6 +692,23 @@ inline Json get_occupancy() {
         // standard Linux hwmon/thermal sysfs as a fallback.
         if (chip <= 0) chip = read_temp_c("/sys/class/hwmon/hwmon0/temp1_input");
         if (board <= 0) board = read_temp_c("/sys/class/thermal/thermal_zone0/temp");
+        // 2026-12-17 (v1.4.76): the .NET HomeBasicInfo reports the aibox-api
+        // container's bridge MAC (02:42:ac:11:00:02) as 设备标识, which is not
+        // the device.  The AI container runs with --network host, so expose the
+        // host eth0 MAC here; the home page prefers this value.
+        std::string device_mac;
+        {
+            std::ifstream nf("/sys/class/net/eth0/address");
+            std::string raw;
+            if (std::getline(nf, raw)) {
+                for (char ch : raw) {
+                    if (ch == ':') continue;
+                    if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
+                    if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F'))
+                        device_mac.push_back(ch);
+                }
+            }
+        }
         int dev_used = 0;
         if (dev.size() >= 2 && dev[0] > 0) dev_used = static_cast<int>(dev[1] * 100 / dev[0]);
         auto pct = [](int v) {
@@ -711,7 +728,8 @@ inline Json get_occupancy() {
              {"vpp_2", vpp.size() > 1 ? pct(vpp[1]) : 0},
              {"memory", pct(dev_used)},
              {"chip_temp", chip},
-             {"board_temp", board}};
+             {"board_temp", board},
+             {"device_mac", device_mac}};
     } catch (const std::exception& e) {
         j = {{"status", "error"}, {"msg", std::string("返回资源占用率值失败: ") + e.what()}};
     }

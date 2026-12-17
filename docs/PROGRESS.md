@@ -1,11 +1,62 @@
 <!-- pm:meta
-iteration: 124
-updated: 2026-12-16
+iteration: 125
+updated: 2026-12-17
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 125 — 2026-12-17 — 抽烟检测行为开关 + 其他配置三表清理/阈值配置重构 + 首页数据与展示修复（v1.4.76/v1.4.77/v1.4.78）
+
+- **需求**（3 项）：① 集团压测任务_08 只开抽烟检测，告警图却出现"玩手机"框且类别为"抽烟"；② 「其他配置」三表清理 6 个 `*_our`
+  （另确认一起清理 人数监控（人头）、人员聚集（密度图））并核对数据，阈值配置 UI 重构且初值要对应新开任务算法配置；
+  ③ 首页系统核查：任务警告比重文字看不清、现场告警管理图片加载失败，并排查其他错误数据。
+- **① 行为开关与告警类别（`src/task.hpp`）**：
+  - 根因：behavior.bmodel 裁剪分支对所有检出的行为无条件 `d.target = true`，不看 `behavior_enable_smoking/calling/playing`；
+    告警上报 `report_content` 固定取模型 spec 的"抽烟"。证据：任务_08 配置 smoke=1/call=0/play=0，旧容器（v1.4.75）
+    2026-12-17 00:00~07:24 共 37 次 `model=smoking_call detections=1 label=玩手机`、0 次 `label=抽烟`，07:11:12 告警记录类别
+    "抽烟"、图片却是"玩手机"框（用户截图）。
+  - 改：按启用开关选优先级最高的行为（抽烟>打电话>玩手机），未启用的行为不生成目标、不画部件框（手机/拨打/烟头）；
+    `save_alarm(..., alarm_type)` 对 smoking_call 传触发目标的 label（抽烟/打电话/玩手机）作为 `report_content`，其它算法不变。
+  - 验证：本地视频任务 测试_4（A/B，热更新）：全开 1/1/1 → `打电话` 检测 4 次；改为 1/0/0（日志
+    `task config changed, hot update: 9c46cc84…`）→ 0 次；恢复 1/1/1 → `打电话` 3 次；最后 stop，DB status=2。
+    合成 `ReportAlarmEvent`（report_content=玩手机/打电话/抽烟）→ DB 告警类别分别落到 玩手机/打电话/抽烟（所属算法 抽烟打电话检测、
+    描述"检测到人员玩手机/打电话/抽烟行为"），测试行已删除（列表前后 7456 不变）。
+- **② 其他配置（DB + Web）**：
+  - 备份 `/home/linaro/data.db.bak_20261217_iter125`。用 `DeleteAlgoMode`/`DeleteAlarmType` 软删 + 直接 SQL（无 vendor API 的
+    `tb_algo_config` 增改删）：清掉 6 个 `*_our` + `人数监控（人头）` + `人员聚集（密度图）` 的算法模式/阈值配置行；
+    列表 13→6 个算法、阈值配置 74→65 行。
+  - 告警类别核对：保留并改描述 抽烟(→抽烟打电话检测)、未穿戴救生衣；把仍被历史告警引用的 未穿反光衣→反光衣检测、
+    未戴安全帽→安全帽检测V3、人员聚集→人员聚集 重新归属到新算法（历史告警仍能显示类别）；删除旧类别 抽烟行为、抽烟/打电话、
+    未穿救生衣；新增 未佩戴安全帽(安全帽检测)、打电话、玩手机(抽烟打电话检测)。最终 8 行，抽烟打电话检测=抽烟/打电话/玩手机。
+  - 阈值配置：按 `algoConfigCatalog.ts` 重建 6 个算法全部可配置参数（含 4 个人员底座参数，每算法一份），补齐缺失的
+    crop_ratio/crop_expand/nms/exceed_num/max_crop_persons/detect_interval_ms 等，去掉 vest/boat 的旧 conf_thresh/nms 等；UI 重写为
+    `ThresholdConfigPanel.vue`（人员底座卡片 + 每算法卡片；数值用 n-input-number（min/max/step/unit）、开关用 n-switch，
+    带参数 code/说明；保存/撤销/恢复默认；PUT UpdateAlgoConfig）。
+  - 新任务初值联动：`AlgoConfigCards` 在任务里没有保存值时改用 DB `tb_algo_config` 的 configValue 作为初值（人员底座同样），
+    无 DB 行才回退目录默认值；`inferAlgoCode` 抽到 `constants/algoCode.ts` 共用。Playwright 验证：阈值配置页显示 6 算法 65 参数、
+    无 `_our`/人数监控/密度图；新任务页默认值逐项等于阈值配置（人员检测阈值 0.75、未穿阈值 0.70、戴帽 0.50/未戴 0.60、
+    抽烟阈值 0.30/打电话 0.31/玩手机 0.32、救生衣 0.05、聚集人数 3 等）；UI 把 人员检测阈值 0.75→0.76 保存（PUT 200）后新任务页=0.76，
+    再改回 0.75 后新任务页=0.75。
+- **③ 首页系统核查与修复（Web + AI）**：
+  - 现场告警管理图片 404：首页拼 `${VITE_BASE_API}${image}` = `/aibox//data/...`；改用 `resolveAlarmMediaUrl()`；验证
+    `ALERT_IMGS naturalWidth=2560/1920`、无 4xx，截图 `ui_home_final.png`。
+  - 任务警告比重文字重叠：GetTopTaskAlarm 返回 39 个任务全画在 370px 图上；改为前 8 个 + "其他（N个任务）" 横向柱图，
+    任务名左侧截断、完整名/次数/占比放 tooltip，坐标文字改浅色（TaskLineChart）；截图可读。
+  - 设备标识错误：.NET HomeBasicInfo 返回的是 aibox-api 容器网桥 MAC `0242AC110002`（实际容器 eth0 02:42:ac:11:00:02），
+    主机 eth0 是 02:04:4f:88:c6:a6；AI `/get_occupancy` 新增 `device_mac`（host eth0，去冒号大写），首页优先显示它；
+    验证截图显示 `02044F88C6A6`。
+  - 其它：警告类别比重配色扩到 8 色、图例自适应（清理旧类别后 5 类可全显示）；系统资源使用率 y 轴文字改浅色；
+    首页初始化改为先 HomeBasicInfo 再 GetOccupancy，避免首屏短暂显示 .NET 的 101/48 占位值。
+  - 额外发现并修：预览看门狗在看客断开>2min 后重连时用过期 pub_age 误回收进程（v1.4.77 期间 11:23:27 触发，11:25:01 进程重启，
+    21 任务重拉）；`main.cpp` 要求上一 30s tick 也有观看者才回收，v1.4.78 验证无 `preview stalled`。
+  - 数据核对：GetAlogAlarmStats 只统计有效告警类别（清理后 5 类、约 5519 条/与当前有效类型行一致），GetTopTaskAlarm 统计全部
+    历史告警（约 7456 条）→ 两图总量口径不同（旧类别 1924 条历史告警不计入类别比重）；告警预览仍能显示旧类别名称。
+- **部署**：web 多次 build + `/tmp/deploy_web.sh`（最终 dist 含本期全部前端改动）；AI v1.4.76（行为过滤+告警类别）→
+  v1.4.77（device_mac）→ v1.4.78（看门狗），最后用 `docker stop -t 5 aidetect_prev; docker start aidetect` 切换（无需重启盒子）；
+  `task reconcile: started=21 failed=0`，AI 运行 21 = DB status=1 21，无漂移。
+- **遗留/说明**：历史告警中旧类别记录仍保留并可显示，但不再进入首页警告类别比重；首页设备标识依赖浏览器直连 AI 9000
+  （不可达时回退 .NET 容器 MAC）；测试临时改动（测试_4 配置、测试_1 临时 smoking_call）已还原/删除；合成告警行已清理。
 ### 迭代 124 — 2026-12-16 — 停用任务被 reconcile 重新拉起（数值技术中心_大门，预览仍开着）修复（v1.4.75）
 
 - **现象**：用户停用"数值技术中心_大门"（5519321d，DB status=2）后，实时预览仍有画面。核对 AI `/task/list`：21 个运行、

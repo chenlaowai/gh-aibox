@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 124
-updated: 2026-12-16
+iteration: 125
+updated: 2026-12-17
 commit: -
 -->
 
@@ -804,3 +804,29 @@ commit: -
   status=1 且刚被 stop 已不在 tasks_，于是 `start()` 又把它拉起（日志 `task stopped: 5519321d` 与 `task started: 5519321d`
   同一秒、`task reconcile: started=1`）。reconcile 原先只启动不停止，漂移因此永久。
 - 修复：30s 停止护栏 + drift-stop（PROGRESS 迭代 124 / ADR-148）；现场已用 AI `/task/stop` 清理。
+### KI-083（已修复，v1.4.76）抽烟打电话检测不尊重行为开关；只开抽烟仍产生"玩手机"框/告警且类别固定为抽烟
+
+- 现象：2026-12-17 07:11 集团压测任务_08（只开抽烟）告警图为"玩手机"蓝框/告警记录类别"抽烟"。
+- 根因：behavior 裁剪分支对所有检出无条件 `d.target=true`，不看 `behavior_enable_smoking/calling/playing`；
+  `report_content` 固定取 spec 的"抽烟"。日志：00:00~07:24 共 37 次 `label=玩手机`、0 次 `label=抽烟`。
+- 修复：按 enabled 选行为、只画启用行为的框；smoking_call 用触发 label 作为告警类别；tb_alarm_type 增加 打电话/玩手机（及
+  抽烟/未佩戴安全帽等）类别。验证：测试_4 A/B（1/1/1→打电话 4 次，1/0/0→0 次，恢复→3 次）；合成 ReportAlarmEvent
+  玩手机/打电话/抽烟 映射正确（测试行已删）。
+
+### KI-084（已修复，v1.4.78）预览看门狗看客重连后误回收进程
+
+- 现象：v1.4.77 于 2026-12-17 11:23:27 在 11:19 部署启动后出现 `preview stalled: no merged frame for 146s with viewers;
+  recycling process`（连续 4 次，11:25:01 进程重启、21 任务重拉）。
+- 根因：`lastPublishAgeMs` 在看客断开后不再刷新；新看客重连时检查 `group_wanted && pub_age>120s` 立即为真，即使聚合器正常。
+- 修复：`main.cpp` 要求上一 30s tick 也有观看者才回收；v1.4.78 起未再出现。
+
+### KI-085（现状，v1.4.76）清理旧告警类别后首页两图总量口径不同
+
+- 清理后 `GetAlogAlarmStats`（首页警告类别比重）只统计当前有效告警类别（约 5519 条）；`GetTopTaskAlarm`（任务警告比重）
+  仍统计全部历史告警（约 7456 条，含旧类别 1924 条）。告警预览中旧告警仍显示旧类别名（查询 JOIN 不按 is_delete 过滤）。
+- 是否把旧类别历史行迁移到新类别（如 未穿救生衣 → 未穿戴救生衣）留待下轮决定；当前不做历史数据改写。
+
+### KI-086（现状，v1.4.76）首页设备标识取 AI 主机 MAC
+
+- .NET HomeBasicInfo 的 deviceIdentification 是 aibox-api 容器网桥 MAC（0242AC110002）；首页改为优先用 AI `/get_occupancy`
+  的 `device_mac`（宿主机 eth0，去冒号大写 02044F88C6A6）。浏览器访问不到 AI 9000 时回退显示 .NET 的容器 MAC。

@@ -138,8 +138,7 @@ function updateChart() {
       type: 'scroll',
       orient: 'vertical',
       right: 20,
-      bottom: 150,
-      top: 'center',
+      top: 'middle',
       pageTextStyle: {
         color: '#fff',
       },
@@ -147,7 +146,7 @@ function updateChart() {
       pageIconInactiveColor: '#666',
       itemWidth: 12,
       itemHeight: 12,
-      itemGap: 15,
+      itemGap: 10,
       selected: legendSelected.value, // 设置图例选中状态
       textStyle: {
         color: '#9AA5BEFF',

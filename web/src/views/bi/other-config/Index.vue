@@ -1,8 +1,8 @@
 <script setup lang="tsx">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import NumberAdjuster from '@/components/common/NumberAdjuster.vue'
 import { usePagination, useResponsiveHeight } from '@/hooks'
+import ThresholdConfigPanel from './ThresholdConfigPanel.vue'
 
 const DefaultTab = 'model-info'
 const { height: containerHeight } = useResponsiveHeight(124)
@@ -22,8 +22,6 @@ const activeTab = ref(DefaultTab)
 const modelData = ref<API.GetAlgoModePageResult[]>([])
 // 告警类别数据
 const alertData = ref<API.GetAlarmTypePageResult[]>([])
-// 阈值配置数据
-const thresholdData = ref<API.GetAlgoConfigPageResult[]>([])
 
 const tabStates = {
   [TabKey.ModelInfo]: {
@@ -40,14 +38,6 @@ const tabStates = {
     loading: ref(true),
     pagination: usePagination({
       fn: () => getList(TabKey.AlertCategory),
-    }),
-  },
-  [TabKey.ThresholdConfig]: {
-    fn: api.algoConfig.getAlgoConfigGetAlgoConfigPage,
-    dataRef: thresholdData,
-    loading: ref(true),
-    pagination: usePagination({
-      fn: () => getList(TabKey.ThresholdConfig),
     }),
   },
 }
@@ -95,6 +85,9 @@ watch(() => route.hash, (newHash) => {
 
 async function getList(newTab: TabKey, page?: number) {
   try {
+    // 阈值配置由 ThresholdConfigPanel 自己按算法加载（2026-12-17 v1.4.76）
+    if (newTab === TabKey.ThresholdConfig)
+      return
     // 取消之前的请求
     if (currentRequest) {
       currentRequest.abort()
@@ -128,14 +121,7 @@ async function getList(newTab: TabKey, page?: number) {
       return
     }
 
-    // 直接给对应的响应式属性赋值。阈值配置页只展示数值型参数；
-    // 开关/下拉型参数在任务编辑页按算法展示。
-    const nonNumericCodes = new Set([
-      'behavior_enable_calling', 'behavior_enable_smoking', 'behavior_enable_playing',
-      'crowd_status_mod',
-    ])
-    const list = (r1.data.list || []).filter((item: any) =>
-      newTab !== TabKey.ThresholdConfig || !nonNumericCodes.has(item.code))
+    const list = (r1.data.list || [])
     dataRef.value = list.map(item => ({
       ...item,
       editing: false,
@@ -152,9 +138,9 @@ async function getList(newTab: TabKey, page?: number) {
   }
   finally {
     // 只有当前请求没有被取消时才结束loading
-    if (!currentRequest?.signal.aborted) {
-      tabStates[newTab].loading.value = false
-    }
+    const state = tabStates[newTab]
+    if (state && !currentRequest?.signal.aborted)
+      state.loading.value = false
   }
 }
 
@@ -162,41 +148,6 @@ async function getList(newTab: TabKey, page?: number) {
 watch(() => activeTab.value, (newTab: TabKey) => {
   getList(newTab, 1)
 })
-
-// 处理数值更新
-function handleValueUpdate(row: any, value: number) {
-  row.configValue = value
-}
-
-// 处理编辑状态更新
-function handleEditingUpdate(row: any, editing: boolean) {
-  row.editing = editing
-}
-
-// 处理保存
-async function handleSave(row: any, value: number) {
-  try {
-    // 如果值没变，则不发送请求
-    if (row.originalValue === value) {
-      return
-    }
-    tabStates[activeTab.value as TabKey].loading.value = true
-    const [error, res]: any = await utils.tryit(api.algoConfig.putAlgoConfigUpdateAlgoConfig)({
-      id: row.id,
-      configValue: String(value),
-    })
-    if (error || !res.isSuccess)
-      throw error
-    window.$message.success('阈值配置更新成功')
-    getList(activeTab.value as TabKey)
-  }
-  catch (error) {
-    console.error('保存阈值配置失败:', error)
-  }
-  finally {
-    tabStates[activeTab.value as TabKey].loading.value = false
-  }
-}
 
 // 模型信息列配置
 const modelColumns = [
@@ -211,30 +162,6 @@ const alertColumns = [
   { title: '所属算法', key: 'algoModeName' },
   { title: '告警类别', key: 'code' },
   { title: '告警描述', key: 'remark', width: '400px' },
-]
-
-// 阈值配置列配置
-const thresholdColumns = [
-  { title: '模型名称', key: 'algoModeName', width: '240px' },
-  { title: '参数描述', key: 'name', width: '300px' },
-  {
-    title: '参数值',
-    key: 'configValue',
-    width: '250px',
-    render: (row: any) => (
-      <NumberAdjuster
-        value={Number(row.configValue)}
-        editing={row.editing}
-        min={0}
-        max={100}
-        step={0.1}
-        precision={1}
-        onUpdate:value={(value: number) => handleValueUpdate(row, value)}
-        onUpdate:editing={(editing: boolean) => handleEditingUpdate(row, editing)}
-        onSave={(value: number) => handleSave(row, value)}
-      />
-    ),
-  },
 ]
 
 onMounted(() => {
@@ -303,15 +230,9 @@ onMounted(() => {
           <img class="mx-[11px]" src="@/assets/images/other_title_logo3.png" alt="阈值配置">
           <span class="text-[18px] leading-[25px]">阈值配置</span>
         </div>
-        <n-data-table
-          class="flex-1 overflow-x-hidden overflow-y-auto"
-          :columns="thresholdColumns"
-          :data="thresholdData"
-          :pagination="tabStates[TabKey.ThresholdConfig].pagination"
-          :loading="tabStates[TabKey.ThresholdConfig].loading.value"
-          remote
-          flex-height
-        />
+        <div class="min-h-0 flex-1">
+          <ThresholdConfigPanel />
+        </div>
       </div>
     </div>
   </div>

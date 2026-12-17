@@ -6,6 +6,7 @@ interface TaskData {
   categories: string[]
   values: number[]
   percentage: number[]
+  fullNames?: string[]
   maxValue?: number
 }
 
@@ -17,10 +18,11 @@ interface Props {
 const props = withDefaults(defineProps<Props>(), {
   title: '项目',
   data: () => ({
-    categories: ['山西项目', '九安项目', '沙特项目', '海外作业', '湛江徐闻'],
-    values: [20, 15, 25, 30, 18],
-    percentage: [20.00, 15.00, 25.00, 30.00, 18.00],
-    maxValue: 40,
+    categories: [],
+    fullNames: [],
+    values: [],
+    percentage: [],
+    maxValue: 0,
   }),
 })
 
@@ -31,72 +33,64 @@ function updateChart() {
   if (!chart)
     return
 
+  // 2026-12-17 (v1.4.76): 原来的竖柱图 x 轴会把 39 个任务名挤在一起（文字全部重叠、
+  // 深灰坐标在深色底上几乎看不见）。改成横向柱状图：Home 只传前 8 个任务 + “其他”，
+  // 任务名在左侧截断显示、完整名称/次数/占比放 tooltip，坐标文字统一用浅色。
   const option = {
-    text: `{icon|}{text|${props.title}}`,
-    textStyle: {
-      color: '#4E5969FF',
-      rich: {
-        icon: {
-          backgroundColor: '#1D73FEFF',
-          width: 6,
-          height: 6,
-          borderRadius: 1,
-          padding: [0, 0, 0, 0],
-          verticalAlign: 'middle',
-        },
-        text: {
-          color: '#4E5969FF',
-          fontSize: 12,
-          padding: [0, 0, 0, 10],
-          lineHeight: 15,
-          verticalAlign: 'bottom',
-        },
-      },
-    },
-    grid: { top: 30, right: 10, bottom: 10, left: 10, containLabel: true },
+    grid: { top: 6, right: 18, bottom: 6, left: 6, containLabel: true },
     tooltip: {
       trigger: 'axis',
-      backgroundColor: 'rgba(0, 0, 0, 0.8)',
+      axisPointer: { type: 'shadow' },
+      backgroundColor: 'rgba(0, 0, 0, 0.85)',
       borderColor: '#1D73FEFF',
       borderWidth: 1,
-      textStyle: {
-        color: '#FFFFFF',
-      },
+      textStyle: { color: '#FFFFFF', fontSize: 12 },
       formatter(params: any) {
-        const param = params[0]
-        const rawValue = props.data.percentage[param.dataIndex]
-        const percentage = rawValue.toFixed(2) || '0.00'
-        return `${param.name}<br/>告警次数：${param.data}<br/>告警占比：${percentage}%`
+        const p = Array.isArray(params) ? params[0] : params
+        if (!p)
+          return ''
+        const i = p.dataIndex
+        const full = props.data.fullNames?.[i] || p.name || ''
+        const pct = Number(props.data.percentage?.[i] ?? 0).toFixed(2)
+        return `${full}<br/>告警次数：${p.value ?? 0}<br/>告警占比：${pct}%`
       },
     },
     xAxis: {
-      type: 'category',
-      data: props.data.categories,
-      axisLabel: {
-        color: '#9AA5BEFF',
-        fontSize: 12,
-        interval: 0,
-        rotate: 30,
-        formatter: (value: string) => {
-          return value.length > 6 ? `${value.slice(0, 6)}...` : value
-        },
-      },
-      axisLine: { lineStyle: { color: 'rgba(255,255,255,0.12)', type: 'solid' } },
+      type: 'value',
+      min: 0,
+      splitNumber: 4,
+      axisLabel: { color: '#9AA5BE', fontSize: 11 },
+      axisLine: { show: false },
+      axisTick: { show: false },
+      splitLine: { lineStyle: { color: 'rgba(255,255,255,0.10)', type: 'dashed' } },
     },
     yAxis: {
-      type: 'value',
-      max: props.data.maxValue || 40,
-      axisLabel: { color: '#676F86FF', fontSize: 12 },
-      splitLine: { lineStyle: { color: 'rgba(255,255,255,0.12)', type: 'dashed' } },
+      type: 'category',
+      inverse: true,
+      data: props.data.categories,
+      axisTick: { show: false },
+      axisLine: { lineStyle: { color: 'rgba(255,255,255,0.18)' } },
+      axisLabel: {
+        color: '#D9E2F5',
+        fontSize: 11,
+        width: 108,
+        overflow: 'truncate',
+        ellipsis: '…',
+      },
     },
     series: [
       {
         type: 'bar',
         data: props.data.values,
+        barWidth: 11,
         itemStyle: {
-          color: '#0C5CFFFF',
+          color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
+            { offset: 0, color: '#0C5CFF' },
+            { offset: 1, color: '#3FA9FF' },
+          ]),
+          borderRadius: [0, 3, 3, 0],
         },
-        barWidth: 15,
+        label: { show: false },
       },
     ],
   }

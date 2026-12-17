@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 5
-updated: 2026-11-02
+iteration: 125
+updated: 2026-12-17
 commit: -
 -->
 
@@ -115,6 +115,8 @@ HS256 + JWT_SECRET
 - `memory`：`sail.get_dev_stat(0)` 的 used/total*100。
 - `chip_temp`/`board_temp`：`sensors` 的 `temp1/temp2` 或 `sail.get_chip_temp/get_board_temp`，可能 `null`。
 - 旧代码没有 `device_id`；首页"设备标识"来自后端。
+- `device_mac`（2026-12-17 v1.4.76 起）：宿主机 eth0 MAC（去冒号、大写），AI 容器 `--network host`；首页"设备标识"优先用它，
+  .NET `HomeBasicInfo` 返回的是 aibox-api 容器网桥 MAC（`aibox-api` 容器 eth0 = 02:42:ac:11:00:02）。
 
 ### 2.2 `POST /task/start`
 

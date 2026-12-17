@@ -10,6 +10,9 @@ import ResourcePanel from './components/ResourcePanel.vue'
 import TaskNotice from './components/TaskNotice.vue'
 import { AlarmReportStatusEnum, TaskLogStatusEnum } from '@/constants/index'
 import CardHeader from '@/components/common/CardHeader.vue'
+import { resolveAlarmMediaUrl } from '@/views/bi/alarm-preview/media'
+import { getAiHttpBase } from '@/services/aiTask'
+import { useAuthStore } from '@/store/auth'
 import * as utils from '@/utils'
 import api from '@/services/api'
 
@@ -17,6 +20,7 @@ import api from '@/services/api'
 import { useLoading } from '@/hooks'
 
 const router = useRouter()
+const authStore = useAuthStore()
 const { startLoading: startBasicInfoLoading, endLoading: endBasicInfoLoading } = useLoading(false)
 const { startLoading: startHomeExtraInfoLoading, endLoading: endHomeExtraInfoLoading } = useLoading(false)
 
@@ -35,6 +39,10 @@ const colors = [
   '#F50102FF',
   'linear-gradient(136deg, rgba(8, 202, 90, 1), rgba(15, 194, 205, 1))',
   'linear-gradient(225deg, rgba(245, 101, 1, 1), rgba(245, 162, 2, 1))',
+  '#9B59FF',
+  '#00D2FF',
+  '#F5C518',
+  '#FF7A45',
 ]
 
 // 使用率数据存储历史记录
@@ -64,20 +72,32 @@ const warningData = computed(() => {
 
 // 任务警告比重
 const taskData = computed(() => {
-  const categories: string[] = []
-  const values: number[] = []
-  const percentage: number[] = []
-  const totalCount = taskDataRaw.value.reduce((total, item) => total + (item.taskAlarmCount || 0), 0) || 0
-  taskDataRaw.value.forEach((item) => {
-    categories.push(item.taskCode || '')
-    values.push(item.taskAlarmCount || 0)
-    percentage.push((item.taskAlarmCount || 0) / totalCount * 100)
-  })
+  // 2026-12-17 (v1.4.76): the API returns every task that has alarms (39 at the
+  // moment); drawing all of them on a 370px chart made the x labels overlap and
+  // unreadable.  Show the top 8 tasks plus one aggregated "其他" bar, and keep
+  // the percentage against the full alarm total.
+  const rows = [...(taskDataRaw.value || [])].sort((a, b) => (b.taskAlarmCount || 0) - (a.taskAlarmCount || 0))
+  const totalCount = rows.reduce((total, item) => total + (item.taskAlarmCount || 0), 0) || 0
+  const topN = 8
+  const top = rows.slice(0, topN)
+  const rest = rows.slice(topN)
+  const categories: string[] = top.map(item => item.taskCode || '')
+  const fullNames: string[] = top.map(item => item.taskCode || '')
+  const values: number[] = top.map(item => item.taskAlarmCount || 0)
+  const percentage: number[] = top.map(item => totalCount ? (item.taskAlarmCount || 0) / totalCount * 100 : 0)
+  const restCount = rest.reduce((total, item) => total + (item.taskAlarmCount || 0), 0)
+  if (restCount > 0) {
+    categories.push(`其他（${rest.length}个任务）`)
+    fullNames.push(`其他（${rest.length}个任务）`)
+    values.push(restCount)
+    percentage.push(totalCount ? restCount / totalCount * 100 : 0)
+  }
   return {
     categories,
+    fullNames,
     values,
     percentage,
-    maxValue: taskDataRaw.value.reduce((max, item) => Math.max(max, item.taskAlarmCount || 0), 0) || 0,
+    maxValue: values.reduce((max, v) => Math.max(max, v), 0) || 0,
   }
 })
 
@@ -96,7 +116,11 @@ const alertData = computed(() => {
     title: item.title || '',
     reportStatus: item.reportStatus || AlarmReportStatusEnum.pending,
     time: item.time || '',
-    image: `${import.meta.env.VITE_BASE_API}${item.image}`,
+    // 2026-12-17 (v1.4.76): the API returns an absolute host path
+    // (/data/CT/project/ai/inference/save/...); just prefixing VITE_BASE_API
+    // produced /aibox//data/... -> 404 (图片加载失败).  Reuse the alarm-preview
+    // resolver that strips the media root.
+    image: resolveAlarmMediaUrl(item.image),
   })).slice(0, 10) || []
 })
 
@@ -235,6 +259,23 @@ function updateUsageChartData() {
   }
 }
 
+// 2026-12-17 (v1.4.76): .NET HomeBasicInfo 的“设备标识”是 aibox-api 容器网卡 MAC
+// (0242AC110002)，不是盒子本身。AI 服务（host 网络）的 /get_occupancy 返回主机
+// eth0 MAC（device_mac），这里优先用它覆盖显示。
+async function loadDeviceMac() {
+  try {
+    const res = await fetch(`${getAiHttpBase()}/get_occupancy`, {
+      headers: { Authorization: `Bearer ${authStore.rawAccessToken}` },
+    })
+    if (!res.ok)
+      return
+    const j = await res.json()
+    if (j?.device_mac)
+      basicInfo.value.deviceIdentification = String(j.device_mac)
+  }
+  catch {}
+}
+
 // 启动定时器
 function startTimer() {
   // 清除现有定时器
@@ -256,10 +297,13 @@ function stopTimer() {
   }
 }
 
-function init() {
-  loadInitialHomeBasicInfo()
-  loadHomeBasicInfo()
-  loadHomeExtraInfo()
+async function init() {
+  // 先 HomeBasicInfo 再 GetOccupancy：后者用 AI 的真实温度/磁盘空闲覆盖 .NET 的
+  // 初始占位值，避免首屏短暂显示 101 / 48 这类不对的数据。
+  await loadInitialHomeBasicInfo()
+  await loadHomeBasicInfo()
+  await loadHomeExtraInfo()
+  void loadDeviceMac()
   startTimer()
 }
 
