@@ -5,7 +5,6 @@ env/bin/
 tests/**/bin/
 tests/**/results/
 tests/**/models/
-build/
 models/
 web/node_modules/
 web/dist/
