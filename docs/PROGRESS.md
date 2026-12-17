@@ -1,11 +1,31 @@
 <!-- pm:meta
-iteration: 127
+iteration: 128
 updated: 2026-12-17
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 128 — 2026-12-17 — 目录纠正：inference 老项目回原位置，告警媒体独立到 gh-aibox-src/alarm_events（两盒）
+
+- **背景**：需求方指出 `inference` 是老项目（旧 Python 服务）目录，应留在 `/data/CT/project/ai/inference`；告警事件（图片/视频）
+  另放到 `gh-aibox-src` 下新目录，名称由我们定。
+- **变更**：
+  - 25：把 `gh-aibox-src/inference` 里的老项目文件（`ai_package`、`app.py`、`install_env.sh`、`log`、`main.py`）移回
+    `/data/CT/project/ai/inference`；`save`（16GB）与 `video_transtation`（454MB）移到
+    `/data/CT/project/ai/gh-aibox-src/alarm_events/`；删除 `gh-aibox-src/inference`。
+  - 68：新建 `/data/CT/project/ai/gh-aibox-src/alarm_events/{save,video_transtation}`（空，无告警）；从 25 复制老项目文件到
+    `/data/CT/project/ai/inference`；删除 `gh-aibox-src/inference`。
+  - 挂载/脚本：`aidetect` 与 `aibox-api` 的宿主机源改到 `gh-aibox-src/alarm_events/save`（容器内仍是
+    `/data/CT/project/ai/inference/save` 与 `/app/wwwroot`）；`docker/docker-compose.yml`、`.work/deploy_image.sh`、
+    `.work/deploy_aibox_api.sh`、`.work/deploy_fresh_aidetect.sh`、新增 `.work/recreate_aidetect.sh`（保留现有 env/镜像重建）；
+    `tools/purge_orphan_media.py` 默认 save/tmp 改到 `alarm_events`，log 默认 `/data/CT/project/ai/inference/log`；
+    `.dockerignore`/`.gitignore` 增加 `alarm_events/`（及 `inference/`）。
+  - 未改：AI/后端代码与镜像仍 v1.4.79（无逻辑变化）；DB 相对路径、前端 `/aibox/...` 不变。
+- **验证**：两盒容器按新挂载重建；25 `task reconcile started=21`、AI=DB 21、最新告警文件在 `alarm_events/save/...` 且
+  `/aibox/<img|video>` 200、.NET 无 `ArgumentOutOfRangeException`；68 仍 AI running 0、配置表与 25 一致（除 status）、
+  `/aibox/api/Device/GetOccupancy` 正常、web 200；目录：25 = `gh-aibox-src` + `inference` + `test`，68 = `gh-aibox-src` +
+  `inference` + `text_1`；purge 工具 dry-run 指向新目录正常；retention timer 两盒仍 active。
 ### 迭代 127 — 2026-12-17 — 告警保存天数修复（相对路径+无视频标记）+ inference 迁入 gh-aibox-src + 整套覆盖部署到 10.10.206.68（v1.4.79）
 
 - **需求**：① 删除 25 盒子 `/data/CT/project/ai` 遗留散落文件；② 核查“参数配置-告警记录保存天数”是否生效并修复，顺带核查“默认1000条”；

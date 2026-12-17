@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 127
+iteration: 128
 updated: 2026-12-17
 commit: -
 -->
@@ -288,7 +288,7 @@ Content-Type: application/json
 }
 ```
 
-- **路径（2026-12-17 v1.4.79 起）**：`image`/`video` 上报**相对 DATA_ROOT** 的路径（如 `<taskId>/<model>/img/20261217_180233.jpg`）；.NET 的 Storage root（`/app/wwwroot`，挂载自宿主机 `gh-aibox-src/inference/save`）按相对路径拼接，保存天数清理与平台上报才能读到文件。迁移前历史行已改为相对路径；前端 `resolveAlarmMediaUrl` 同时兼容旧绝对路径。无视频用 `no-video.mp4` 标记（不存在的相对路径，前端显示“无视频”）。
+- **路径（2026-12-17 v1.4.79 起）**：`image`/`video` 上报**相对 DATA_ROOT** 的路径（如 `<taskId>/<model>/img/20261217_180233.jpg`）；.NET 的 Storage root（`/app/wwwroot`，挂载自宿主机 `gh-aibox-src/alarm_events/save`）按相对路径拼接，保存天数清理与平台上报才能读到文件。迁移前历史行已改为相对路径；前端 `resolveAlarmMediaUrl` 同时兼容旧绝对路径。无视频用 `no-video.mp4` 标记（不存在的相对路径，前端显示“无视频”）。
 - 历史：旧 Python 代码传 `save/...` 相对路径（依赖 cwd）；v1.4.78 及之前的 C++ 服务传绝对路径（导致 .NET 清理异常，见 KI-087）；v1.4.79 起改回相对 `DATA_ROOT`。
 - `report_num` 是字符串；`time` 本地时间 `%Y-%m-%d %H:%M:%S`。
 - 旧实现 timeout 5s、失败只记日志；新实现有限重试 + 本地待上报队列（可选）。
@@ -317,8 +317,8 @@ Content-Type: application/json
 
 - 告警图（容器内）：`/data/CT/project/ai/inference/save/<taskId>/<model_name>/img/YYYYmmdd_HHMMSS.jpg`；上报/DB 相对路径 `<taskId>/<model_name>/img/YYYYmmdd_HHMMSS.jpg`
 - 告警视频（容器内）：`/data/CT/project/ai/inference/save/<taskId>/<model_name>/video/YYYYmmdd_HHMMSS.mp4`；上报/DB 相对路径 `<taskId>/<model_name>/video/YYYYmmdd_HHMMSS.mp4`（无视频=`no-video.mp4`）
-- 临时分段/转存（容器内）：`/data/CT/project/ai/inference/video_transtation/<taskId>/...`（宿主机 `gh-aibox-src/inference/video_transtation`）
-- 容器内 `DATA_ROOT` 默认 `/data/CT/project/ai/inference/save`（宿主机 `gh-aibox-src/inference/save`）；上报/DB 用相对 `DATA_ROOT` 的路径。
+- 临时分段/转存（容器内）：`/data/CT/project/ai/inference/video_transtation/<taskId>/...`（宿主机 `gh-aibox-src/alarm_events/video_transtation`）
+- 容器内 `DATA_ROOT` 默认 `/data/CT/project/ai/inference/save`（宿主机 `gh-aibox-src/alarm_events/save`）；上报/DB 用相对 `DATA_ROOT` 的路径。
 
 ## 6. 仍建议确认的点（非阻塞）
 

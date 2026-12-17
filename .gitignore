@@ -28,6 +28,10 @@ web/.vite/
 
 # Local scratch
 *.log.tmp
+
+# Box-side directories (never commit): alarm media and the legacy inference folder
+alarm_events/
+inference/
 .DS_Store
 Thumbs.db
 

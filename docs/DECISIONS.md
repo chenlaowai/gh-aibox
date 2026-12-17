@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 127
+iteration: 128
 updated: 2026-12-17
 commit: -
 -->
@@ -2317,3 +2317,15 @@ commit: -
   - 不动 25 的任务与运行；不由 68 经 25 转发网络（用户决定）；68 网络问题按 KI-088 交网络侧处理。
 - 代价：68 目前无运行中任务、无告警；两盒不要同时跑同一批源；68 的 netplan/策略需网络侧确认；`.dockerignore` 必须持续忽略
   inference/models/web 等大目录（曾因把 27GB inference 打进 build 上下文卡住）。
+### ADR-155 告警媒体独立为 gh-aibox-src/alarm_events；inference 作为老项目目录保留在原位置（2026-12-17）
+
+- 背景：2026-12-17 上午把整个 `/data/CT/project/ai/inference` 移进了 `/data/CT/project/ai/gh-aibox-src`，但 `inference` 实际是旧 Python
+  服务目录（ai_package/app.py/main.py/install_env.sh/log），只有 `save/` 与 `video_transtation/` 是当前告警媒体；需求方要求
+  `inference` 放回原位置、告警事件另放 gh-aibox-src 新建目录。
+- 决定：老项目 `/data/CT/project/ai/inference` 放回原位置（不参与新部署；68 从 25 复制）；告警图片/视频与临时片段独立到
+  `/data/CT/project/ai/gh-aibox-src/alarm_events/{save,video_transtation}`；容器内挂载路径保持不变（`/data/CT/project/ai/inference/save`、
+  `video_transtation`，.NET `/app/wwwroot`），只改宿主机绑定；`docker-compose`、`.work/deploy_image.sh`、`.work/deploy_aibox_api.sh`、
+  `.work/deploy_fresh_aidetect.sh`、新增 `.work/recreate_aidetect.sh`、`tools/purge_orphan_media.py` 默认值同步；`.dockerignore`/
+  `.gitignore` 忽略 `alarm_events/` 与 `inference/`。无 AI/后端代码或镜像变化（仍 v1.4.79）、DB 相对路径与前端不变。
+- 代价：目录名多一层（alarm_events）；老项目目录与告警目录分离，`.work` 脚本与工具需继续按新默认路径维护；`.dockerignore` 必须保留
+  `alarm_events/` 以免 16GB+ 告警文件进入镜像构建上下文。

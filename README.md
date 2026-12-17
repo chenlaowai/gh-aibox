@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 127
+iteration: 128
 updated: 2026-12-17
 commit: -
 -->
@@ -10,6 +10,12 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-17 目录纠正：inference 回原位置、告警媒体独立到 gh-aibox-src/alarm_events（八十八，布局）**：按需求方说明，
+  `/data/CT/project/ai/inference` 是老项目（旧 Python 服务）目录，**两盒均放回原位置**（25 原有内容；68 从 25 复制老项目文件，
+  仍无旧告警）；告警图片/视频及临时片段独立到 `/data/CT/project/ai/gh-aibox-src/alarm_events/{save,video_transtation}`；
+  aidetect/aibox-api 宿主机挂载、`docker-compose`、`.work/deploy_*`、`tools/purge_orphan_media.py` 默认路径同步；`.dockerignore`
+  增加 `alarm_events/`；容器按新挂载重建，25 21 任务正常/图片视频 200，68 服务正常且任务仍全部停止（配置与 25 一致）。
+  两盒 `/data/CT/project/ai`：25 = gh-aibox-src + inference + test；68 = gh-aibox-src + inference + text_1。详见 PROGRESS 迭代 128 / ADR-155。
 - **2026-12-17 告警保存天数修复 + inference 迁入 gh-aibox-src + 覆盖部署到 10.10.206.68（八十七，v1.4.79）**：① 参数配置
   “告警记录保存天数”数据库侧原本生效（每次新告警入库时删 >N 天的 `tb_alarm`），但物理文件一直未删（26GB 堆积）：AI 曾上报绝对路径
   （.NET Storage 根 `/app/wwwroot` 拼不上），且约 5% 告警 `video_path` 为空，`PathUtils.Combine(root,"")` 抛
@@ -18,7 +24,7 @@ commit: -
   `tools/purge_orphan_media.py` + 每日 systemd timer 兜底清孤儿文件/临时/日志；前端详情遇标记显示“无视频”。
   “默认1000条”只是旧文案，代码中无按条数保留逻辑。验证：合成过期行触发 `ReportAlarmEvent` 200、记录与临时图/视频均删、
   0 异常；孤儿清理 10157 个文件 11.2GB（/data 52G→41G）；新告警相对路径、`/aibox/` 图/视频 200、首页 12 图无 4xx。
-  ② 25 的 `inference` 迁到 `/data/CT/project/ai/gh-aibox-src/inference`（容器内路径不变；挂载、compose、脚本已改）。
+  ② 告警媒体目录：`inference` 是老项目目录，位于 `/data/CT/project/ai/inference`；告警图片/视频在 `/data/CT/project/ai/gh-aibox-src/alarm_events/{save,video_transtation}`（容器内仍 `/data/CT/project/ai/inference/...`；v1.4.79 起上报相对路径）。
   ③ 整套覆盖部署到 68：清空 68 旧容器/镜像（含 `v1.3.0`、`aibox-label/video` 服务）、删 `gh-aibox-dev`/旧 inference、
   models 移入 `gh-aibox-src/models`、env 移入 `gh-aibox-src/env`；源码/配置 DB（通道 86、任务 116、任务算法 1203、区域 39，
   清 `tb_alarm`/`tb_task_logs`）/最新 dist/nginx 配置/AI v1.4.79 镜像（68 重编译构建）+ aibox-api/nginx 镜像均就绪；
@@ -129,6 +135,12 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-17 目录纠正：inference 回原位置、告警媒体独立到 gh-aibox-src/alarm_events（八十八，布局）**：按需求方说明，
+  `/data/CT/project/ai/inference` 是老项目（旧 Python 服务）目录，**两盒均放回原位置**（25 原有内容；68 从 25 复制老项目文件，
+  仍无旧告警）；告警图片/视频及临时片段独立到 `/data/CT/project/ai/gh-aibox-src/alarm_events/{save,video_transtation}`；
+  aidetect/aibox-api 宿主机挂载、`docker-compose`、`.work/deploy_*`、`tools/purge_orphan_media.py` 默认路径同步；`.dockerignore`
+  增加 `alarm_events/`；容器按新挂载重建，25 21 任务正常/图片视频 200，68 服务正常且任务仍全部停止（配置与 25 一致）。
+  两盒 `/data/CT/project/ai`：25 = gh-aibox-src + inference + test；68 = gh-aibox-src + inference + text_1。详见 PROGRESS 迭代 128 / ADR-155。
 - **2026-12-17 告警保存天数修复 + inference 迁入 gh-aibox-src + 覆盖部署到 10.10.206.68（八十七，v1.4.79）**：① 参数配置
   “告警记录保存天数”数据库侧原本生效（每次新告警入库时删 >N 天的 `tb_alarm`），但物理文件一直未删（26GB 堆积）：AI 曾上报绝对路径
   （.NET Storage 根 `/app/wwwroot` 拼不上），且约 5% 告警 `video_path` 为空，`PathUtils.Combine(root,"")` 抛
@@ -137,7 +149,7 @@ commit: -
   `tools/purge_orphan_media.py` + 每日 systemd timer 兜底清孤儿文件/临时/日志；前端详情遇标记显示“无视频”。
   “默认1000条”只是旧文案，代码中无按条数保留逻辑。验证：合成过期行触发 `ReportAlarmEvent` 200、记录与临时图/视频均删、
   0 异常；孤儿清理 10157 个文件 11.2GB（/data 52G→41G）；新告警相对路径、`/aibox/` 图/视频 200、首页 12 图无 4xx。
-  ② 25 的 `inference` 迁到 `/data/CT/project/ai/gh-aibox-src/inference`（容器内路径不变；挂载、compose、脚本已改）。
+  ② 告警媒体目录：`inference` 是老项目目录，位于 `/data/CT/project/ai/inference`；告警图片/视频在 `/data/CT/project/ai/gh-aibox-src/alarm_events/{save,video_transtation}`（容器内仍 `/data/CT/project/ai/inference/...`；v1.4.79 起上报相对路径）。
   ③ 整套覆盖部署到 68：清空 68 旧容器/镜像（含 `v1.3.0`、`aibox-label/video` 服务）、删 `gh-aibox-dev`/旧 inference、
   models 移入 `gh-aibox-src/models`、env 移入 `gh-aibox-src/env`；源码/配置 DB（通道 86、任务 116、任务算法 1203、区域 39，
   清 `tb_alarm`/`tb_task_logs`）/最新 dist/nginx 配置/AI v1.4.79 镜像（68 重编译构建）+ aibox-api/nginx 镜像均就绪；
@@ -209,6 +221,9 @@ commit: -
   解码实测仅 10~17fps，无法 25fps 实时。详见 PROGRESS 迭代 110。
 ## 下一步
 
+- **目录约定（2026-12-17 起）**：老项目在 `/data/CT/project/ai/inference`（不参与新部署）；告警媒体在
+  `/data/CT/project/ai/gh-aibox-src/alarm_events/{save,video_transtation}`；模型在 `gh-aibox-src/models`；最新源码在
+  `/data/CT/project/ai/gh-aibox-src`（两盒相同）。`.work/recreate_aidetect.sh` 可在不重建镜像的情况下按当前 env 重挂载 aidetect。
 - **68 网络开通后启动任务**：需网络管理员为 68 开通与 25 相同的出网策略/白名单（`117.88.69.250:9193` gcloud、`10.10.69.250:443/554` ISC、
   gcloud 返回的外网流媒体如 `203.205.90.130:8755`、内网 DNS `10.10.55.3`），或把 68 换到 25 的网段/策略（可选把 netplan 改 DHCP）。
   开通后在 68 的 DB 把要运行的任务 `status` 改为 1（AI 会 reconcile 启动）；当前 68 全部任务 `status=2` 未启动。
@@ -784,6 +799,9 @@ commit: -
 
 ## 下一步
 
+- **目录约定（2026-12-17 起）**：老项目在 `/data/CT/project/ai/inference`（不参与新部署）；告警媒体在
+  `/data/CT/project/ai/gh-aibox-src/alarm_events/{save,video_transtation}`；模型在 `gh-aibox-src/models`；最新源码在
+  `/data/CT/project/ai/gh-aibox-src`（两盒相同）。`.work/recreate_aidetect.sh` 可在不重建镜像的情况下按当前 env 重挂载 aidetect。
 - **68 网络开通后启动任务**：需网络管理员为 68 开通与 25 相同的出网策略/白名单（`117.88.69.250:9193` gcloud、`10.10.69.250:443/554` ISC、
   gcloud 返回的外网流媒体如 `203.205.90.130:8755`、内网 DNS `10.10.55.3`），或把 68 换到 25 的网段/策略（可选把 netplan 改 DHCP）。
   开通后在 68 的 DB 把要运行的任务 `status` 改为 1（AI 会 reconcile 启动）；当前 68 全部任务 `status=2` 未启动。
@@ -886,8 +904,8 @@ docker build -t aidetect:dev -f docker/Dockerfile .
 docker run -d --name aidetect --privileged --network host \
   -e AIDETECT_JWT_SECRET='<secret>' \
   -v /data/CT/project/ai/gh-aibox-src/models:/models:ro \
-  -v /data/CT/project/ai/gh-aibox-src/inference/save:/data/CT/project/ai/inference/save \
-  -v /data/CT/project/ai/gh-aibox-src/inference/video_transtation:/data/CT/project/ai/inference/video_transtation \
+  -v /data/CT/project/ai/gh-aibox-src/alarm_events/save:/data/CT/project/ai/inference/save \
+  -v /data/CT/project/ai/gh-aibox-src/alarm_events/video_transtation:/data/CT/project/ai/inference/video_transtation \
   aidetect:dev
 ```
 

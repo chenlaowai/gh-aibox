@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 127
+iteration: 128
 updated: 2026-12-17
 commit: -
 -->
@@ -862,3 +862,11 @@ commit: -
   一致）、新 inference；配置 DB（通道 86/任务 116/任务算法 1203/区域 39/告警类别与阈值等与 25 相同；`tb_alarm`/`tb_task_logs`
   清空）；`aidetect:v1.4.79`（本机重编译构建）、`aibox-api:latest`（25 镜像 + AITask__BaseUrl 覆盖）、`nginx:1.27.0` 运行中；
   116 个任务全部 `status=2`（不启动；AI running 0）；68 旧 `gh-aibox-dev`、旧 inference 已删除，`text_1`（1.5G）保留。
+### KI-090（说明，2026-12-17）目录约定：inference 是老项目目录，告警媒体在 gh-aibox-src/alarm_events
+
+- `/data/CT/project/ai/inference`：旧 Python 服务目录（`ai_package`、`app.py`、`main.py`、`install_env.sh`、`log/`），不参与新部署；
+  25 原有，68 从 25 复制；**不含告警媒体**。
+- `/data/CT/project/ai/gh-aibox-src/alarm_events/{save,video_transtation}`：告警图片/视频与临时片段（v1.4.79 起 DB 存相对路径）；
+  容器内仍挂载为 `/data/CT/project/ai/inference/save`、`/data/CT/project/ai/inference/video_transtation`，.NET 挂 `alarm_events/save`
+  到 `/app/wwwroot`；`tools/purge_orphan_media.py` 默认按此路径清理；`.dockerignore` 已忽略 `alarm_events/` 与 `inference/`。
+- 历史条目 KI-087 中提到当时路径 `gh-aibox-src/inference/save` 为 2026-12-17 前半天的临时布局，后按本条纠正。

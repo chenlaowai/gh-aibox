@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 127
+iteration: 128
 updated: 2026-12-14
 commit: -
 -->
@@ -39,7 +39,7 @@ commit: -
 | FR-3 | 提供 `POST /task/start`、`POST /task/stop`，按 taskId 向后端拉取 `TaskAlgoConfigDetail` | AC-3: 启动返回 `status/msg/pid`（单进程为服务 PID）；任务进入运行态；重复启动/停止有确定行为；停止释放模型与解码资源 | 已完成（5 类模型 + ISC 解析；经 .25 代理 6 路 ISC 出图，直连 ACL 待放行） |
 | FR-4 | 提供 `GET /task/get_area_frame?taskId=`，返回该任务最新一帧 base64 图片 | AC-4: 任务运行中返回可解码图片；任务不存在/未启动有明确错误码 | 已完成 |
 | FR-5 | 提供 `ws://...:9000/ws/frame?token=` 二进制帧流：4 字节 header 长度 + JSON header + image bytes | AC-5: header 含 taskId/imageType/dataLength；36 路任务与 4 路 `all_1..all_4` 均可推流；输出不超过 10 fps | 达成（2026-11-05 重构：单通道/合流真内容 9.0~10.0fps，重复帧 0；分辨率 1080p 只缩不放；见 PREVIEW_PIPELINE.md） |
-| FR-6 | 告警时向后端 `POST /aibox/api/ai/ReportAlarmEvent` 上报图片、视频路径（v1.4.79 起为相对 `DATA_ROOT` 的路径，无视频为 `no-video.mp4` 标记）与前后 10 秒视频 | AC-6: 告警图带框和类别；视频不含框；图片/视频位于容器内 `/data/CT/project/ai/inference/save/...`（宿主机 `/data/CT/project/ai/gh-aibox-src/inference/save/...`）；冷却时间与 detect_threshold 生效 | 已完成（单模式单媒体源网关 + 时间戳包环取前后 5s；2026-11-05 实测图片 OSD 19:59:43 对应视频第 5 秒 19:59:42；源 2560×1440@25；后端 videoPath 已验证） |
+| FR-6 | 告警时向后端 `POST /aibox/api/ai/ReportAlarmEvent` 上报图片、视频路径（v1.4.79 起为相对 `DATA_ROOT` 的路径，无视频为 `no-video.mp4` 标记）与前后 10 秒视频 | AC-6: 告警图带框和类别；视频不含框；图片/视频位于容器内 `/data/CT/project/ai/inference/save/...`（宿主机 `/data/CT/project/ai/gh-aibox-src/alarm_events/save/...`）；冷却时间与 detect_threshold 生效 | 已完成（单模式单媒体源网关 + 时间戳包环取前后 5s；2026-11-05 实测图片 OSD 19:59:43 对应视频第 5 秒 19:59:42；源 2560×1440@25；后端 videoPath 已验证） |
 | FR-7 | 支持 36 路任务通道，4 路合流通道（每路 3×3 拼接） | AC-7: 36 路同时运行不掉帧、内存稳定；4 路合流图正常输出 | 部分（36 路 640×360/2fps 30s + 4 路合流通过；4 组 MultiDecoder 36×640 可跑，1080p/RTSP 停止崩溃；1080p 默认准入 12 路，见 ADR-022） |
 | FR-8 | 模型与任务解耦：模型实例共享/调度，帧率打满时再加载第二个相同权重 | AC-8: 同模型多任务共享实例；负载上升时按策略扩展；无重复加载浪费 | 已完成（36 路实测 2 实例；空闲回收实测 2→1） |
 | FR-9 | 用 Docker 部署 AI 检测服务端 | AC-9: 镜像可构建；容器内能访问 TPU/JPU/VPU；接口与盒子直跑一致 | 已完成（902MB；Docker run/Compose v2.29.7 均验证） |

@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 127
+iteration: 128
 updated: 2026-12-17
 commit: -
 -->
@@ -117,7 +117,7 @@ env/sdk/
   拼路径，绝对路径拼不到、空 `video_path` 会让 `PathUtils.Combine` 抛异常，导致“告警记录保存天数”只删库不删文件。另新增
   `tools/purge_orphan_media.py` + `tools/aibox-media-retention.{service,timer}`（每日兜底清理孤儿媒体/tmp/log）。
 - 2026-12-17 部署布局：25 与 68 的源码都在 `/data/CT/project/ai/gh-aibox-src`（模型在 `gh-aibox-src/models`，告警存储
-  `gh-aibox-src/inference`，容器内路径仍 `/models` 与 `/data/CT/project/ai/inference/...`）；AI 容器使用 host 网络，.NET 容器
+  `gh-aibox-src/alarm_events`，容器内路径仍 `/models` 与 `/data/CT/project/ai/inference/...`）；AI 容器使用 host 网络，.NET 容器
   `aibox-api` 用 `-e AITask__BaseUrl=http://<box>:9000/` 覆盖镜像内地址（网络代理/端口 1001→8080）。68 上 `aidetect:v1.4.79` 由
   本机源码重新编译构建，`aibox-api:latest` 与 `nginx:1.27.0` 从 25 导入；68 处网络准入受限网段，任务配置与 25 一致但全部
   `status=2` 未启动（KI-088/089）。

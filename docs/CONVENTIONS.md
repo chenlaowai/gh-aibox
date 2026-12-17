@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 127
+iteration: 128
 updated: 2026-12-17
 commit: -
 -->
@@ -11,20 +11,23 @@ commit: -
 ## 源码与部署位置（2026-12-17 起）
 
 - **最新完整源码**：本机工作区 `E:\cjs\CT\LM\Project\dsh_7\gh-aibox-dev`（git 仓库，`main`）；AI `src/`、前端 `web/`、后端 `api/`、`docs/`、`docker/` 都在这里，改完先提交到这里。
-- **盒子部署/测试源码**：`/data/CT/project/ai/gh-aibox-src`（原 `gh-aibox-dev-src`、`gh-aibox-dev` 已删除）；该目录与工作区 `gh-aibox-dev` 的跟踪文件同步（源文件用 `git archive HEAD` 覆盖），`env/sdk`、`build/`、`models/`、`inference/` 是盒子本地生成/数据目录，不提交 git。25（dev/当前在用）与 68（2026-12-17 覆盖部署，任务暂不启动）都按这个布局。
-- **模型与告警媒体**：模型在 `/data/CT/project/ai/gh-aibox-src/models`（容器内仍 `/models`）；告警图片/视频在
-  `/data/CT/project/ai/gh-aibox-src/inference`（`save/`、`video_transtation/`、`log/`；容器内仍 `/data/CT/project/ai/inference/...`）。
-  v1.4.79 起 `ReportAlarmEvent` 的 `image`/`video` 上报**相对 `DATA_ROOT`** 的路径，无视频用 `no-video.mp4` 标记；DB 里不再写绝对路径。
-- **保留的数据目录**：25 的 `/data/CT/project/ai/test`（参考项目），68 的 `/data/CT/project/ai/text_1`（1.5GB，非部署内容）；25 的
-  `/data/CT/project/ai` 顶层旧散落文件（196 个、530MB）已删。68 处于网络准入受限网段（gcloud/ISC/外网流媒体被拒），需网络侧放通；
-  详见 KNOWN-ISSUES KI-088。
+- **盒子部署/测试源码**：`/data/CT/project/ai/gh-aibox-src`（原 `gh-aibox-dev-src`、`gh-aibox-dev` 已删除）；该目录与工作区 `gh-aibox-dev` 的跟踪文件同步（源文件用 `git archive HEAD` 覆盖）；`env/sdk`、`build/`、`models/`、`alarm_events/` 是盒子本地生成/数据目录，不提交 git。25（dev/当前在用）与 68（2026-12-17 覆盖部署，任务暂不启动）都按这个布局。
+- **老项目 `inference`**：`/data/CT/project/ai/inference` 是旧 Python 服务的目录（`ai_package`、`app.py`、`main.py`、`install_env.sh`、`log/`），
+  **不参与新部署**，放回原位置；两盒均有（68 从 25 复制，无旧告警）。**告警媒体不在这里**。
+- **模型与告警媒体**：模型在 `/data/CT/project/ai/gh-aibox-src/models`（容器内仍 `/models`）；告警图片/视频与临时片段在
+  `/data/CT/project/ai/gh-aibox-src/alarm_events/{save,video_transtation}`（容器内仍 `/data/CT/project/ai/inference/save`、
+  `video_transtation`；.NET 的 `/app/wwwroot` 挂载自 `alarm_events/save`）。v1.4.79 起 `ReportAlarmEvent` 的 `image`/`video`
+  上报**相对 `DATA_ROOT`** 的路径，无视频用 `no-video.mp4` 标记；DB 里不再写绝对路径。
+- **保留的数据目录**：25 的 `/data/CT/project/ai/test`（参考项目）、68 的 `/data/CT/project/ai/text_1`（1.5GB，非部署内容）；25 顶层旧散落文件（196 个、530MB）已删。68 处于网络准入受限网段（gcloud/ISC/外网流媒体被拒），需网络侧放通；详见 KNOWN-ISSUES KI-088。
 - **部署脚本**：`.work/box_sync_src.ps1`（同步 `src/` 到盒子，默认 `RemoteDir=/data/CT/project/ai/gh-aibox-src`）、
-  `.work/deploy_image.sh`（在盒子 `gh-aibox-src` 下构建并创建 aidetect 容器，挂载 `gh-aibox-src/models` 与 `gh-aibox-src/inference`）、
+  `.work/deploy_image.sh`（在盒子 `gh-aibox-src` 下构建并创建 aidetect 容器，挂载 `gh-aibox-src/models` 与 `gh-aibox-src/alarm_events`）、
   `.work/deploy_aibox_api.sh <IP>`（重建 .NET 容器，带 `AITask__BaseUrl` 覆盖与 1001→8080 端口）、
-  `.work/deploy_fresh_aidetect.sh <IP> <tag>`（全新创建 aidetect）、`.work/deploy_web.sh`（替换 nginx dist）。
+  `.work/deploy_fresh_aidetect.sh <IP> <tag>`（全新创建 aidetect）、`.work/recreate_aidetect.sh`（保留现有 env/镜像重挂载 aidetect）、
+  `.work/deploy_web.sh`（替换 nginx dist）。
 - **告警保留清理**：`/data/CT/project/ai/gh-aibox-src/tools/purge_orphan_media.py` + `aibox-media-retention.{service,timer}`（每日
-  03:30，读 `RecordKeepAlarmInfo` 天数，清孤儿文件/旧临时/旧日志；25 与 68 均已安装）。.NET 的 `DeleteSystemAlarmEventAsync` 负责
-  删 `tb_alarm` 行及其图片/视频（依赖相对路径与 `no-video.mp4` 标记，见 KI-087）。
+  03:30，读 `RecordKeepAlarmInfo` 天数，清 `alarm_events/save` 孤儿文件、`alarm_events/video_transtation` 与
+  `/data/CT/project/ai/inference/log` 的旧文件；25 与 68 均已安装）。.NET 的 `DeleteSystemAlarmEventAsync` 负责删 `tb_alarm` 行及
+  其图片/视频（依赖相对路径与 `no-video.mp4` 标记，见 KI-087）。
 ## 技术栈与版本
 
 - 语言 / 标准：官方 demo 与 sail 源码按 C++14；**新服务端代码用 C++17**，不要为了复用 demo 把新代码降回 C++14。

@@ -20,6 +20,10 @@ orphaned and for any future failure:
   * removes old files under --tmp-root / --log-root;
   * never touches `save/.state/`, referenced media, or newer files.
 
+Layout (2026-12-17): alarm media lives under
+/data/CT/project/ai/gh-aibox-src/alarm_events/{save,video_transtation}; the
+legacy Python project stays at /data/CT/project/ai/inference (its log/ only).
+
 Usage:
   purge_orphan_media.py [--dry-run] [--days N] [--db PATH]
                         [--save-root DIR] [--tmp-root DIR] [--log-root DIR]
@@ -34,7 +38,7 @@ import sys
 import time
 
 DEFAULT_DB = "/data/transtation/db_data/data.db"
-DEFAULT_BASE = "/data/CT/project/ai/gh-aibox-src/inference"
+DEFAULT_BASE = "/data/CT/project/ai/gh-aibox-src/alarm_events"
 SAVE_MARKER = "/inference/save/"
 
 
@@ -141,7 +145,7 @@ def main():
     ap.add_argument("--db", default=DEFAULT_DB)
     ap.add_argument("--save-root", default=DEFAULT_BASE + "/save")
     ap.add_argument("--tmp-root", default=DEFAULT_BASE + "/video_transtation")
-    ap.add_argument("--log-root", default=DEFAULT_BASE + "/log")
+    ap.add_argument("--log-root", default="/data/CT/project/ai/inference/log")
     ap.add_argument("--days", type=int, default=None)
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()

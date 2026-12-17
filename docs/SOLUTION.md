@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 127
+iteration: 128
 updated: 2026-12-17
 commit: -
 -->
@@ -233,7 +233,7 @@ metrics, last_error, start_time
 ### 7.2 证据
 
 - 图片：触发帧的原图（1920×1080 或源分辨率）→ 画 target 红框 + 中文类别/置信度 + ROI 蓝线 → JPEG。
-- 视频：启动时 `decoder.enable_dump(video_duration + 2)`；触发时 `sail::Decoder::dump(5, 5, tmp_path)`（或等价硬件录制），随后 `ffmpeg -c copy` 转存到容器内 `/data/CT/project/ai/inference/save/<taskId>/<model>/video/`（宿主机 `/data/CT/project/ai/gh-aibox-src/inference/save/`）；不能用 CPU 逐帧转码。
+- 视频：启动时 `decoder.enable_dump(video_duration + 2)`；触发时 `sail::Decoder::dump(5, 5, tmp_path)`（或等价硬件录制），随后 `ffmpeg -c copy` 转存到容器内 `/data/CT/project/ai/inference/save/<taskId>/<model>/video/`（宿主机 `/data/CT/project/ai/gh-aibox-src/alarm_events/save/`）；不能用 CPU 逐帧转码。
 - 文件名：`YYYYmmdd_HHMMSS.jpg/mp4`；目录（容器内）`/data/CT/project/ai/inference/save/<taskId>/<model>/img|video`；v1.4.79 起 DB/上报用相对 `DATA_ROOT` 的路径（`<taskId>/<model>/img|video/...`，无视频=`no-video.mp4`）。
 - 上报：`ReportAlarmEvent`，JWT，5s 超时；失败重试 3 次（指数退避），仍失败写本地 `pending_reports`。
 - 磁盘：告警记录/图片/视频按参数 `RecordKeepAlarmInfo`（天）清理：.NET `DeleteSystemAlarmEventAsync` 在新告警入库时删除过期 `tb_alarm` 行与其文件（v1.4.79 相对路径+`no-video.mp4` 标记后生效），另有 `tools/purge_orphan_media.py` 每日兜底清孤儿文件/旧 tmp/log；`0` 表示不清理。
@@ -319,7 +319,7 @@ gh-aibox-dev/
 - 多阶段：
   - builder：`ubuntu:20.04`（aarch64）+ `build-essential cmake libboost-all-dev libssl-dev`，编译服务；
   - runtime：`ubuntu:20.04` + 运行库（Boost/OpenSSL 运行包）+ 从 `env/sdk` 复制 libsophon/mw/sail + 服务二进制。
-- 模型不放进镜像：`/models` 挂载宿主机 `/data/CT/project/ai/gh-aibox-src/models`；告警媒体宿主机在 `/data/CT/project/ai/gh-aibox-src/inference`（容器内仍 `/data/CT/project/ai/inference/{save,video_transtation}`）；`/data` 挂载告警存储。DB/上报的媒体路径相对 `DATA_ROOT`（v1.4.79）。
+- 模型不放进镜像：`/models` 挂载宿主机 `/data/CT/project/ai/gh-aibox-src/models`；告警媒体宿主机在 `/data/CT/project/ai/gh-aibox-src/alarm_events`（容器内仍 `/data/CT/project/ai/inference/{save,video_transtation}`）；`/data` 挂载告警存储。DB/上报的媒体路径相对 `DATA_ROOT`（v1.4.79）。
 - 设备：`/dev/bmdev-ctl`、`/dev/bm-tpu0`、`/dev/bm-vpp`、`/dev/bm-tach-0`、`/dev/jpu`、`/dev/vpu` 等；必要时 `privileged: true`。
 - 网络：`network_mode: host`（后端/RTSP/前端都在内网），端口 9000。
 - 环境变量：`AIDETECT_JWT_SECRET`、`BACKEND_BASE_URL`、`MODEL_ROOT`、`DATA_ROOT`（默认 `/data/CT/project/ai/inference/save`）、`HTTP_PORT`、`WS_PORT`、`LOG_LEVEL`。
