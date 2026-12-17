@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 125
+iteration: 127
 updated: 2026-12-17
 commit: -
 -->
@@ -830,3 +830,35 @@ commit: -
 
 - .NET HomeBasicInfo 的 deviceIdentification 是 aibox-api 容器网桥 MAC（0242AC110002）；首页改为优先用 AI `/get_occupancy`
   的 `device_mac`（宿主机 eth0，去冒号大写 02044F88C6A6）。浏览器访问不到 AI 9000 时回退显示 .NET 的容器 MAC。
+### KI-087（已修复，v1.4.79）告警记录保存天数只删库不删文件；空 video_path 使清理抛 ArgumentOutOfRangeException；“默认1000条”是旧文案
+
+- 现象与证据：`RecordKeepAlarmInfo=30` 时 DB 中无 >30 天记录（正常），但 `/data/CT/project/ai/gh-aibox-src/inference/save`
+  有 26GB、9753 个 >30 天文件；`aibox-api` 每次告警入库报 `System.ArgumentOutOfRangeException`，栈为
+  `AlarmService.cs:124`（`fileService.Delete(item.VideoPath)`）→ `FileService.Delete` → `PathUtils.Combine(List)` →
+  `Combine(String,String)`。实测 `PathUtils.Combine("/app/wwwroot","")` 抛 ArgumentOutOfRangeException；绝对路径
+  `/data/CT/...` 不抛但拼成 `/app/wwwroot/data/...`（不存在）→ 图片也删不掉。
+- 根因：AI 曾上报绝对路径；约 5% 告警（1156 行）`video_path=''`；清理循环在删文件阶段中断。另 `tb_param_config` 的
+  “默认1000条”只是 4 行共用的旧描述，代码中没有按条数保留 1000 条的逻辑。
+- 修复（v1.4.79）：AI 上报相对 `DATA_ROOT` 的路径，无视频用 `no-video.mp4` 标记；25 DB 迁移（7590 行绝对→相对、1156 行空→标记、
+  4 条参数描述改准确）；前端详情对标记显示“无视频”；新增 `tools/purge_orphan_media.py` + 每日 timer 兜底清孤儿文件/tmp/log。
+- 验证：合成 40 天前过期行（带视频/无视频标记）→ `ReportAlarmEvent` 200、行与临时图/视频均删除、无异常；新告警相对路径、
+  `/aibox/` 图/视频 200；孤儿清理 10157 个文件 11.2GB。
+
+### KI-088（现状，2026-12-17）10.10.206.68 出网受限：gcloud/ISC/外网流媒体被网络准入网关拒绝；25 正常
+
+- 现象：68 无法连接 `117.88.69.250:9193`（gcloud 接口）、`10.10.69.250:443/554`（ISC）、`203.205.90.130:8755`（外网流媒体）、
+  `8.8.8.8:53`/`223.5.5.5:53`（公网 DNS）；25 都通。68 上 `http://117.88.69.250/` 返回 155 字节 JS 跳转
+  `zr.ccgdc.com?bas=10.10.66.18&...&tbclientip4=10.10.206.68`；`www.baidu.com` 在 68 解析为 `10.10.66.18`（25 为真实 IP）；
+  tcpdump 看到 68 的 SYN 后 ~0.1ms 收到伪装成目的地址的 RST，随后 ~56ms 真实 SYN-ACK 才到 → 中间设备主动拒绝。
+- 非本机原因：68 `iptables` 全 ACCEPT、`ufw inactive`、无 proxy env、路由与 25 同为默认网关 `10.10.207.254`；差异是 68 的 netplan
+  为静态 IP + 公网 DNS `223.5.5.5/223.6.6.6`（被劫持为门户），25 为 DHCP（内网 DNS `10.10.55.3`、域名 ccgdc.com）。
+- 处理：未做 25→68 转发（用户决定）；68 任务全部 `status=2` 不启动。需网络管理员为 68 开通与 25 相同的策略/白名单，或换到 25 的
+  网段；也可试改 DHCP（DNS 会变成内网 DNS）。gcloud 部分 code 依赖设备在线或缓存 URL（25 上当前 6/21 connecting），放通后仍可能
+  有少量 connecting。
+
+### KI-089（现状，2026-12-17）68 覆盖部署完成但任务未启动
+
+- 68（`10.10.206.68`）已清空旧 Docker/旧服务并部署最新项目：`/data/CT/project/ai/gh-aibox-src` 含源码、env/sdk、models（与 25
+  一致）、新 inference；配置 DB（通道 86/任务 116/任务算法 1203/区域 39/告警类别与阈值等与 25 相同；`tb_alarm`/`tb_task_logs`
+  清空）；`aidetect:v1.4.79`（本机重编译构建）、`aibox-api:latest`（25 镜像 + AITask__BaseUrl 覆盖）、`nginx:1.27.0` 运行中；
+  116 个任务全部 `status=2`（不启动；AI running 0）；68 旧 `gh-aibox-dev`、旧 inference 已删除，`text_1`（1.5G）保留。

@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 125
+iteration: 127
 updated: 2026-12-17
 commit: -
 -->
@@ -8,7 +8,7 @@ commit: -
 
 > 依据：`/data/CT/project/ai/inference` 旧源码、负责人确认、需求文档、`reference/reference_image/*.png`。
 > 线上入口已确认：**`app.py` + `main.py` + `ai_package/`**（`app.py` 的 import 链）。`task_manager.py`、`package/`、`run_all.sh` 是旧代码，不再作为依据。
-> 已确认：token 由前端/后端自行签发，AI 只验证；WS 固定 `9000` + `all_1..4`；告警图片/视频固定 `/data/CT/project/ai/inference/save` 绝对路径。
+> 已确认：token 由前端/后端自行签发，AI 只验证；WS 固定 `9000` + `all_1..4`；v1.4.79 起 `ReportAlarmEvent` 的 `image`/`video` 上报相对 `DATA_ROOT`（容器内 `/data/CT/project/ai/inference/save`）的路径；无视频用 `no-video.mp4` 标记。
 
 ## 0. 页面 → AI 服务职责
 
@@ -32,7 +32,7 @@ commit: -
 | `GET /task/get_area_frame` | AI 服务 | `app.py:604` | 保持一致 |
 | `WS /ws/frame` | AI 服务 | `app.py:715` | 保持一致（9000、`all_1..4`） |
 | `GET TaskAlgoConfigDetail` | 后端 | `params_init.py:82` | 保持一致 |
-| `POST ReportAlarmEvent` | 后端 | `Yolo.py:651` 等 | 保持一致（绝对路径） |
+| `POST ReportAlarmEvent` | 后端 | `Yolo.py:651` 等 | 保持一致（v1.4.79 起相对 DATA_ROOT；无视频 `no-video.mp4`） |
 
 > AI 服务**不提供** `/get_token`、`/refresh_token`；前端/后端自己签发 token，AI 只验证。AI 服务调用后端时自己 `create_jwt("admin")`。
 
@@ -283,13 +283,13 @@ Content-Type: application/json
   "report_content": "未穿反光衣",
   "report_num": "1",
   "time": "2026-11-02 14:30:00",
-  "image": "/data/CT/project/ai/inference/save/<taskId>/reflectivejacket/img/20261102_143000.jpg",
-  "video": "/data/CT/project/ai/inference/save/<taskId>/reflectivejacket/video/20261102_143000.mp4"
+  "image": "<taskId>/reflectivejacket/img/20261102_143000.jpg",
+  "video": "<taskId>/reflectivejacket/video/20261102_143000.mp4"
 }
 ```
 
-- **路径固定绝对路径**：`/data/CT/project/ai/inference/save/...`；后端当前按这个根目录读取。新服务用 `DATA_ROOT=/data/CT/project/ai/inference/save`，部署验证成功后再统一改路径。
-- 旧代码传 `save/...` 相对路径，是因为工作目录就是 `/data/CT/project/ai/inference`；新服务显式拼绝对路径，避免依赖 cwd。
+- **路径（2026-12-17 v1.4.79 起）**：`image`/`video` 上报**相对 DATA_ROOT** 的路径（如 `<taskId>/<model>/img/20261217_180233.jpg`）；.NET 的 Storage root（`/app/wwwroot`，挂载自宿主机 `gh-aibox-src/inference/save`）按相对路径拼接，保存天数清理与平台上报才能读到文件。迁移前历史行已改为相对路径；前端 `resolveAlarmMediaUrl` 同时兼容旧绝对路径。无视频用 `no-video.mp4` 标记（不存在的相对路径，前端显示“无视频”）。
+- 历史：旧 Python 代码传 `save/...` 相对路径（依赖 cwd）；v1.4.78 及之前的 C++ 服务传绝对路径（导致 .NET 清理异常，见 KI-087）；v1.4.79 起改回相对 `DATA_ROOT`。
 - `report_num` 是字符串；`time` 本地时间 `%Y-%m-%d %H:%M:%S`。
 - 旧实现 timeout 5s、失败只记日志；新实现有限重试 + 本地待上报队列（可选）。
 - 视频旧实现 `decoder.dump(5,7,...)`（前 5/后 7 秒），需求前后 5 秒；新实现按 `video_duration`（默认 10 秒，5+5）。
@@ -315,10 +315,10 @@ Content-Type: application/json
 
 ### 5.3 路径与文件命名
 
-- 告警图：`/data/CT/project/ai/inference/save/<taskId>/<model_name>/img/YYYYmmdd_HHMMSS.jpg`
-- 告警视频：`/data/CT/project/ai/inference/save/<taskId>/<model_name>/video/YYYYmmdd_HHMMSS.mp4`
-- 临时分段/转存：`/data/CT/project/ai/inference/video_transtation/<taskId>/...`
-- 新服务用 `DATA_ROOT` 配置，默认上述绝对路径。
+- 告警图（容器内）：`/data/CT/project/ai/inference/save/<taskId>/<model_name>/img/YYYYmmdd_HHMMSS.jpg`；上报/DB 相对路径 `<taskId>/<model_name>/img/YYYYmmdd_HHMMSS.jpg`
+- 告警视频（容器内）：`/data/CT/project/ai/inference/save/<taskId>/<model_name>/video/YYYYmmdd_HHMMSS.mp4`；上报/DB 相对路径 `<taskId>/<model_name>/video/YYYYmmdd_HHMMSS.mp4`（无视频=`no-video.mp4`）
+- 临时分段/转存（容器内）：`/data/CT/project/ai/inference/video_transtation/<taskId>/...`（宿主机 `gh-aibox-src/inference/video_transtation`）
+- 容器内 `DATA_ROOT` 默认 `/data/CT/project/ai/inference/save`（宿主机 `gh-aibox-src/inference/save`）；上报/DB 用相对 `DATA_ROOT` 的路径。
 
 ## 6. 仍建议确认的点（非阻塞）
 
@@ -333,5 +333,5 @@ Content-Type: application/json
 - JWT：有效/过期/错签/错 iss/aud/只有 `user_id`/只有 .NET claim。
 - `curl` mock 后端：`/task/start`、`/task/stop`、`/get_occupancy`、`/task/get_area_frame`。
 - Python `websockets` 客户端：连 9000，发 taskId/`all_1`/heartbeat，解析 4 字节长度 + JSON + JPEG，校验 `FF D8`。
-- 告警：mock 后端收到绝对路径，文件真实存在；图片带框、视频无框。
+- 告警：mock 后端收到相对 `DATA_ROOT` 的路径（文件存在于 DATA_ROOT 下）；图片带框、视频无框。
 - 所有接口测试再在 Docker 内跑一遍。

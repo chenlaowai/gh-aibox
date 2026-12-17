@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 126
+iteration: 127
 updated: 2026-12-17
 commit: -
 -->
@@ -2290,3 +2290,30 @@ commit: -
 - 代价：盒子绝对路径约定变化，历史脚本/旧文档中的 `/data/CT/project/ai/models`、`gh-aibox-dev-src/gh-aibox-dev` 失效
   （当前生效文档与部署脚本已更新；DECISIONS/PROGRESS 历史记录保留原路径）；源码树包含 `models/` 后需在 `.dockerignore`
   排除 `models/`（同时保留 `build/` 以便 Dockerfile COPY 编译产物）；旧镜像不保留。
+### ADR-153 告警媒体上报相对 DATA_ROOT + 无视频 no-video.mp4 标记；保存天数清理由 .NET 按天负责、AI 侧 purge timer 兜底（v1.4.79，2026-12-17）
+
+- 背景：参数“告警记录保存天数”(`RecordKeepAlarmInfo`) 的 DB 清理一直生效，但物理图片/视频从不删除（26GB 堆积、9753 个 >30 天文件）：
+  AI 上报绝对路径与 .NET Storage root(`/app/wwwroot`) 不匹配，且约 5% 告警 `video_path=''` 使 `PathUtils.Combine(root,"")`
+  抛 `ArgumentOutOfRangeException` 中断清理循环。厂商 .NET 镜像无法在本机重建；文案“默认1000条”为旧残留，无按条数逻辑。
+- 决定：
+  - AI `task.hpp` 新增 `report_media_path()`，上报相对 `DATA_ROOT` 的 `image`/`video`（`<task>/<model>/img|video/<file>`）；无视频上报
+    不存在的相对标记 `no-video.mp4`，避免空路径异常；前端详情对该标记显示“无视频”。
+  - 迁移 25 的 `tb_alarm`（7590+7 行绝对→相对、1156 行空 video→标记、4 条参数描述改准确）；历史前端仍兼容旧绝对路径。
+  - 保留 .NET 的按天 DB+文件清理为新告警的主动机制；另有 `tools/purge_orphan_media.py` + 每日 systemd timer 兜底清“>N 天且未被
+    tb_alarm 引用”的孤儿媒体以及旧 `video_transtation`/`log`（跳过 `.state`）。不实现“1000 条”上限（会与 30 天天数并存并误删）。
+- 代价：DB 存的媒体路径格式从绝对变相对（老前端/外部消费方需兼容）；DB 出现 `no-video.mp4` 标记；定时器会直接删文件，需确保
+  DB 引用判断正确；.NET 仍只在新告警入库时清理 DB（无新告警时依赖 purge timer 清文件、DB 行由 .NET 后续触发）。
+
+### ADR-154 盒子源码/模型/告警存储统一在 /data/CT/project/ai/gh-aibox-src；整套覆盖部署到 10.10.206.68 且 68 暂不启动任务（2026-12-17）
+
+- 背景：25 与 68 都要用同一套最新代码/配置；原布局 models、inference 与源码分离，Docker 历史镜像/旧拷贝多；68 网络受限导致拷贝来的
+  gcloud/ISC 任务无法取流，且与 25 同时跑会占流。
+- 决定：
+  - 25 与 68 的 `/data/CT/project/ai` 都统一：源码 `/data/CT/project/ai/gh-aibox-src`（git archive 同步跟踪文件）、
+    `gh-aibox-src/models`、`gh-aibox-src/inference`（容器内路径保持不变，仅宿主机绑定改）；25 顶层旧散落文件、68 旧 `gh-aibox-dev`/
+    旧 inference/旧 Docker 全清；68 从 25 直连 ssh 导入 `aibox-api:latest`/`nginx:1.27.0`、源码 tar、配置 DB；AI 镜像在 68 本机重编译构建。
+  - 68 配置 DB 从 25 复制后清 `tb_alarm`/`tb_task_logs`（不迁告警事件），任务全部 `status=2` 不启动；.NET 容器用
+    `AITask__BaseUrl=http://10.10.206.68:9000/` 覆盖镜像内 10.10.206.25 地址（验证 GetOccupancy 正常）。
+  - 不动 25 的任务与运行；不由 68 经 25 转发网络（用户决定）；68 网络问题按 KI-088 交网络侧处理。
+- 代价：68 目前无运行中任务、无告警；两盒不要同时跑同一批源；68 的 netplan/策略需网络侧确认；`.dockerignore` 必须持续忽略
+  inference/models/web 等大目录（曾因把 27GB inference 打进 build 上下文卡住）。

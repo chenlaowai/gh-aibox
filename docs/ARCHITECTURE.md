@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 125
+iteration: 127
 updated: 2026-12-17
 commit: -
 -->
@@ -112,6 +112,15 @@ env/sdk/
 - `server.hpp`（2026-12-17）：`/get_occupancy` 新增 `device_mac`（宿主机 eth0 MAC 去冒号大写；AI 容器 `--network host`）；
   `task.hpp` 行为分支按 `behavior_enable_*` 过滤并支持 `save_alarm(..., alarm_type)` 按触发行为上报 smoking_call 类别；
   `main.cpp` 预览看门狗要求上一 30s tick 也有观看者才回收进程。
+- 2026-12-17（v1.4.79）：`task.hpp` 新增 `report_media_path()`，`ReportAlarmEvent` 的 `image`/`video` 改为相对 `DATA_ROOT` 的路径；无视频上报
+  `no-video.mp4` 标记。原因：.NET `AlarmService.DeleteSystemAlarmEventAsync` 的 `FileService.Delete` 用 Storage root `/app/wwwroot`
+  拼路径，绝对路径拼不到、空 `video_path` 会让 `PathUtils.Combine` 抛异常，导致“告警记录保存天数”只删库不删文件。另新增
+  `tools/purge_orphan_media.py` + `tools/aibox-media-retention.{service,timer}`（每日兜底清理孤儿媒体/tmp/log）。
+- 2026-12-17 部署布局：25 与 68 的源码都在 `/data/CT/project/ai/gh-aibox-src`（模型在 `gh-aibox-src/models`，告警存储
+  `gh-aibox-src/inference`，容器内路径仍 `/models` 与 `/data/CT/project/ai/inference/...`）；AI 容器使用 host 网络，.NET 容器
+  `aibox-api` 用 `-e AITask__BaseUrl=http://<box>:9000/` 覆盖镜像内地址（网络代理/端口 1001→8080）。68 上 `aidetect:v1.4.79` 由
+  本机源码重新编译构建，`aibox-api:latest` 与 `nginx:1.27.0` 从 25 导入；68 处网络准入受限网段，任务配置与 25 一致但全部
+  `status=2` 未启动（KI-088/089）。
 ### 当前服务数据流
 
 1. `POST /task/start` → `TaskManager::fetch_config`（后端 `TaskAlgoConfigDetail`，本地可用 `AIDETECT_CONFIG_FILE`）→ 分配 `(group,slot)` → 创建 `Task` 线程。

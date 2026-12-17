@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 126
+iteration: 127
 updated: 2026-12-17
 commit: -
 -->
@@ -10,6 +10,22 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-17 告警保存天数修复 + inference 迁入 gh-aibox-src + 覆盖部署到 10.10.206.68（八十七，v1.4.79）**：① 参数配置
+  “告警记录保存天数”数据库侧原本生效（每次新告警入库时删 >N 天的 `tb_alarm`），但物理文件一直未删（26GB 堆积）：AI 曾上报绝对路径
+  （.NET Storage 根 `/app/wwwroot` 拼不上），且约 5% 告警 `video_path` 为空，`PathUtils.Combine(root,"")` 抛
+  `ArgumentOutOfRangeException` 使清理循环中断（每次入库 500）。修复：AI `report_media_path()` 上报相对 `DATA_ROOT` 路径、
+  无视频用 `no-video.mp4` 标记；25 库迁移（7590 行绝对→相对、1156 行空视频标记、4 条参数文案更正）；新增
+  `tools/purge_orphan_media.py` + 每日 systemd timer 兜底清孤儿文件/临时/日志；前端详情遇标记显示“无视频”。
+  “默认1000条”只是旧文案，代码中无按条数保留逻辑。验证：合成过期行触发 `ReportAlarmEvent` 200、记录与临时图/视频均删、
+  0 异常；孤儿清理 10157 个文件 11.2GB（/data 52G→41G）；新告警相对路径、`/aibox/` 图/视频 200、首页 12 图无 4xx。
+  ② 25 的 `inference` 迁到 `/data/CT/project/ai/gh-aibox-src/inference`（容器内路径不变；挂载、compose、脚本已改）。
+  ③ 整套覆盖部署到 68：清空 68 旧容器/镜像（含 `v1.3.0`、`aibox-label/video` 服务）、删 `gh-aibox-dev`/旧 inference、
+  models 移入 `gh-aibox-src/models`、env 移入 `gh-aibox-src/env`；源码/配置 DB（通道 86、任务 116、任务算法 1203、区域 39，
+  清 `tb_alarm`/`tb_task_logs`）/最新 dist/nginx 配置/AI v1.4.79 镜像（68 重编译构建）+ aibox-api/nginx 镜像均就绪；
+  `AITask__BaseUrl=http://10.10.206.68:9000/` 覆盖验证通过；按决定 68 全部 116 任务 `status=2` 未启动（AI running 0）。
+  ④ 网络分析结论：68 位于上网行为管理/准入网关（`zr.ccgdc.com`/`10.10.66.18`）后，非白名单 HTTP 被门户重定向、非白名单端口
+  被中间设备伪装 RST（tcpdump 证据）；25 直连可访问 gcloud `117.88.69.250:9193`、ISC `10.10.69.250:443/554`、外网流媒体
+  `203.205.90.130:8755` 与 DNS `10.10.55.3`。需网络侧给 68 开通相同白名单/网段后再启动任务。详见 PROGRESS 迭代 127 / ADR-153~154 / KI-087~089。
 - **2026-12-17 工作区/盒子清理与源码路径统一（八十六，运维）**：工作区删除 `.idea/3/edgeproj/gh-aibox-main/ghidra_*` 等
   15 个无用目录（保留 .toolchains Node 工具链、.work 部署/测试脚本与备份）；盒子删除 106 个旧 `aidetect:*` 镜像 + 悬空镜像
   （最终只留 `aidetect:v1.4.78`、`aibox-api:latest`、`nginx`、dotnet 基础镜像 5 个），删除 `gh-aibox-dev-src` 等 7 个旧目录；
@@ -113,6 +129,22 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-17 告警保存天数修复 + inference 迁入 gh-aibox-src + 覆盖部署到 10.10.206.68（八十七，v1.4.79）**：① 参数配置
+  “告警记录保存天数”数据库侧原本生效（每次新告警入库时删 >N 天的 `tb_alarm`），但物理文件一直未删（26GB 堆积）：AI 曾上报绝对路径
+  （.NET Storage 根 `/app/wwwroot` 拼不上），且约 5% 告警 `video_path` 为空，`PathUtils.Combine(root,"")` 抛
+  `ArgumentOutOfRangeException` 使清理循环中断（每次入库 500）。修复：AI `report_media_path()` 上报相对 `DATA_ROOT` 路径、
+  无视频用 `no-video.mp4` 标记；25 库迁移（7590 行绝对→相对、1156 行空视频标记、4 条参数文案更正）；新增
+  `tools/purge_orphan_media.py` + 每日 systemd timer 兜底清孤儿文件/临时/日志；前端详情遇标记显示“无视频”。
+  “默认1000条”只是旧文案，代码中无按条数保留逻辑。验证：合成过期行触发 `ReportAlarmEvent` 200、记录与临时图/视频均删、
+  0 异常；孤儿清理 10157 个文件 11.2GB（/data 52G→41G）；新告警相对路径、`/aibox/` 图/视频 200、首页 12 图无 4xx。
+  ② 25 的 `inference` 迁到 `/data/CT/project/ai/gh-aibox-src/inference`（容器内路径不变；挂载、compose、脚本已改）。
+  ③ 整套覆盖部署到 68：清空 68 旧容器/镜像（含 `v1.3.0`、`aibox-label/video` 服务）、删 `gh-aibox-dev`/旧 inference、
+  models 移入 `gh-aibox-src/models`、env 移入 `gh-aibox-src/env`；源码/配置 DB（通道 86、任务 116、任务算法 1203、区域 39，
+  清 `tb_alarm`/`tb_task_logs`）/最新 dist/nginx 配置/AI v1.4.79 镜像（68 重编译构建）+ aibox-api/nginx 镜像均就绪；
+  `AITask__BaseUrl=http://10.10.206.68:9000/` 覆盖验证通过；按决定 68 全部 116 任务 `status=2` 未启动（AI running 0）。
+  ④ 网络分析结论：68 位于上网行为管理/准入网关（`zr.ccgdc.com`/`10.10.66.18`）后，非白名单 HTTP 被门户重定向、非白名单端口
+  被中间设备伪装 RST（tcpdump 证据）；25 直连可访问 gcloud `117.88.69.250:9193`、ISC `10.10.69.250:443/554`、外网流媒体
+  `203.205.90.130:8755` 与 DNS `10.10.55.3`。需网络侧给 68 开通相同白名单/网段后再启动任务。详见 PROGRESS 迭代 127 / ADR-153~154 / KI-087~089。
 - **2026-12-17 工作区/盒子清理与源码路径统一（八十六，运维）**：工作区删除 `.idea/3/edgeproj/gh-aibox-main/ghidra_*` 等
   15 个无用目录（保留 .toolchains Node 工具链、.work 部署/测试脚本与备份）；盒子删除 106 个旧 `aidetect:*` 镜像 + 悬空镜像
   （最终只留 `aidetect:v1.4.78`、`aibox-api:latest`、`nginx`、dotnet 基础镜像 5 个），删除 `gh-aibox-dev-src` 等 7 个旧目录；
@@ -177,8 +209,13 @@ commit: -
   解码实测仅 10~17fps，无法 25fps 实时。详见 PROGRESS 迭代 110。
 ## 下一步
 
-- **磁盘可再清理项（待确认）**：盒子 `/data/CT/project/ai` 下 196 个旧散落文件（旧 `aidetect_*` 测试二进制、两个旧源码
-  tar 包、旧日志/txt，约 529MB）；工作区 `.work` 内旧 tar 包/测试截图（约 10GB）。需要时可再删。
+- **68 网络开通后启动任务**：需网络管理员为 68 开通与 25 相同的出网策略/白名单（`117.88.69.250:9193` gcloud、`10.10.69.250:443/554` ISC、
+  gcloud 返回的外网流媒体如 `203.205.90.130:8755`、内网 DNS `10.10.55.3`），或把 68 换到 25 的网段/策略（可选把 netplan 改 DHCP）。
+  开通后在 68 的 DB 把要运行的任务 `status` 改为 1（AI 会 reconcile 启动）；当前 68 全部任务 `status=2` 未启动。
+  25 与 68 不要同时跑同一批源（gcloud 任务/10.10.206.107:8554 的 2 路 RTSP 会互相占流）。
+- **68 保留项**：`/data/CT/project/ai/text_1`（1.5GB，非部署内容）未动；旧库/旧 dist/旧 nginx 配置备份在 68 的 `*.bak_before_iter127`。
+- **工作区 `.work`**：约 10.8GB（旧 tar 包/测试截图/Playwright 等），需要时可再精简；部署脚本（box_sync_src/deploy_image/deploy_web/
+  deploy_aibox_api/deploy_fresh_aidetect）在里面。
 - **其他配置/旧告警类别口径**：清理后首页「警告类别比重」只统计当前有效告警类别（旧 未穿救生衣/抽烟/打电话/抽烟行为 的历史
   告警不在其中），「任务警告比重」仍统计全部历史告警；如需两图统一口径可在下轮决定是否迁移历史告警的 type_id。
 - **抽烟打电话检测现场复核**：v1.4.76 起 task_08 只开抽烟时不再出“玩手机”框；建议现场再看一次 打电话/玩手机 告警的类别与图片。
@@ -747,8 +784,13 @@ commit: -
 
 ## 下一步
 
-- **磁盘可再清理项（待确认）**：盒子 `/data/CT/project/ai` 下 196 个旧散落文件（旧 `aidetect_*` 测试二进制、两个旧源码
-  tar 包、旧日志/txt，约 529MB）；工作区 `.work` 内旧 tar 包/测试截图（约 10GB）。需要时可再删。
+- **68 网络开通后启动任务**：需网络管理员为 68 开通与 25 相同的出网策略/白名单（`117.88.69.250:9193` gcloud、`10.10.69.250:443/554` ISC、
+  gcloud 返回的外网流媒体如 `203.205.90.130:8755`、内网 DNS `10.10.55.3`），或把 68 换到 25 的网段/策略（可选把 netplan 改 DHCP）。
+  开通后在 68 的 DB 把要运行的任务 `status` 改为 1（AI 会 reconcile 启动）；当前 68 全部任务 `status=2` 未启动。
+  25 与 68 不要同时跑同一批源（gcloud 任务/10.10.206.107:8554 的 2 路 RTSP 会互相占流）。
+- **68 保留项**：`/data/CT/project/ai/text_1`（1.5GB，非部署内容）未动；旧库/旧 dist/旧 nginx 配置备份在 68 的 `*.bak_before_iter127`。
+- **工作区 `.work`**：约 10.8GB（旧 tar 包/测试截图/Playwright 等），需要时可再精简；部署脚本（box_sync_src/deploy_image/deploy_web/
+  deploy_aibox_api/deploy_fresh_aidetect）在里面。
 - **其他配置/旧告警类别口径**：清理后首页「警告类别比重」只统计当前有效告警类别（旧 未穿救生衣/抽烟/打电话/抽烟行为 的历史
   告警不在其中），「任务警告比重」仍统计全部历史告警；如需两图统一口径可在下轮决定是否迁移历史告警的 type_id。
 - **抽烟打电话检测现场复核**：v1.4.76 起 task_08 只开抽烟时不再出“玩手机”框；建议现场再看一次 打电话/玩手机 告警的类别与图片。
@@ -844,8 +886,8 @@ docker build -t aidetect:dev -f docker/Dockerfile .
 docker run -d --name aidetect --privileged --network host \
   -e AIDETECT_JWT_SECRET='<secret>' \
   -v /data/CT/project/ai/gh-aibox-src/models:/models:ro \
-  -v /data/CT/project/ai/inference/save:/data/CT/project/ai/inference/save \
-  -v /data/CT/project/ai/inference/video_transtation:/data/CT/project/ai/inference/video_transtation \
+  -v /data/CT/project/ai/gh-aibox-src/inference/save:/data/CT/project/ai/inference/save \
+  -v /data/CT/project/ai/gh-aibox-src/inference/video_transtation:/data/CT/project/ai/inference/video_transtation \
   aidetect:dev
 ```
 

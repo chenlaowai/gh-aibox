@@ -1,11 +1,87 @@
 <!-- pm:meta
-iteration: 126
+iteration: 127
 updated: 2026-12-17
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 127 — 2026-12-17 — 告警保存天数修复（相对路径+无视频标记）+ inference 迁入 gh-aibox-src + 整套覆盖部署到 10.10.206.68（v1.4.79）
+
+- **需求**：① 删除 25 盒子 `/data/CT/project/ai` 遗留散落文件；② 核查“参数配置-告警记录保存天数”是否生效并修复，顺带核查“默认1000条”；
+  ③ 告警图片/视频的 inference 目录迁入 `/data/CT/project/ai/gh-aibox-src`；④ 将整套项目部署到 10.10.206.68 的
+  `/data/CT/project/ai/gh-aibox-src`（所有通道/任务配置迁移、不迁告警事件；清空 68 原项目与 Docker、删 68 的 `gh-aibox-dev`）。
+- **25 散落文件**：`/data/CT/project/ai` 顶层 196 个旧文件（`aidetect_*` 测试二进制、`gh-aibox-v1.0.0.tar.gz`、
+  `backup_src_before_v1.0.0_*.tgz`、旧日志/txt，约 530MB）已删除；现仅 `gh-aibox-src/` 与 `test/`。
+- **告警保存天数核查与修复（v1.4.79）**：
+  - 数据库侧**原本生效**：`AlarmService.AddAIAlarmEventAsync` 每次入库后调 `DeleteSystemAlarmEventAsync`，按
+    `tb_param_config.RecordKeepAlarmInfo`（当前 30）删除 `alarm_time < now-N天` 的 `tb_alarm` 行。实测修复前
+    `min(alarm_time)=2026-11-17 18:53`，无 >30 天记录。
+  - 物理文件**未生效**：26GB `inference/save` 里有 9753 个 >30 天旧文件；.NET 日志每次告警报
+    `ArgumentOutOfRangeException`（`AlarmService.cs:124` → `FileService.Delete` → `PathUtils.Combine(List)`），根因两点：
+    a) AI 上报绝对路径 `/data/CT/project/ai/inference/save/...`，.NET Storage 根为 `/app/wwwroot`，拼接后
+    `/app/wwwroot/data/...` 不存在 → 图片删不掉（同时 AlarmReportingWorker 按绝对路径也读不到媒体）；
+    b) 无视频告警（实测约 5%，库内 1156 行）`video_path=''`，`PathUtils.Combine(root, "")` 直接抛
+    `ArgumentOutOfRangeException`，清理循环在删文件阶段中断 → 之后所有行的文件都删不掉，且每次入库返回 500。
+    另：`PathUtils.Combine(root, "")` 实测抛异常（用 sdk 容器反射调用 vendor `HNKCCH.Base.Nuget.Files.dll` 验证），
+    绝对路径不抛但拼错目录。
+  - “默认1000条”只是 `tb_param_config` 里 4 行参数共用的**旧文案**；.NET/AI 代码中没有按条数保留 1000 条的逻辑
+    （唯一清理逻辑就是按 `RecordKeepAlarmInfo` 天数）。
+  - 修复：① AI `task.hpp` 新增 `report_media_path()`，`image`/`video` 上报相对 `DATA_ROOT` 的路径
+    （`<task>/<model>/img|x/video/<file>`）；② 无视频时上报标记 `no-video.mp4`（不存在的相对路径，.NET 删除时 Exists=false 不抛异常），
+    前端告警详情遇到该标记显示“无视频”；③ 25 DB 迁移（备份 `data.db.bak_iter127_retention`/`_retention2`）：7590+7 行绝对路径→相对、
+    1156 行空 video→`no-video.mp4`、4 行参数描述改准确（去掉“默认1000条”）；④ 新增 `tools/purge_orphan_media.py`
+    （读 `RecordKeepAlarmInfo`，删 save 下 >N 天且未被任何 tb_alarm 引用的孤儿文件 + 旧 `video_transtation`/`log`，跳过 `.state`）
+    与 `tools/aibox-media-retention.{service,timer}`（每日 03:30），25/68 均已 `enable --now`。
+  - 验证：25 现状 `db empties=0 / absolute=0`；新告警 `img_path` 相对，`/aibox/<img|video>` 返回 200（838KB 图 / 2.4MB 视频）；
+    合成 2 条 40 天前过期行（1 条带视频文件、1 条 `no-video.mp4`）→ `ReportAlarmEvent` 返回 **200**，两行被删、临时图/视频文件均被删，
+    无 `ArgumentOutOfRangeException`；孤儿清理实跑：save 9955 个（10.5GB）+ tmp 169 个（102MB）+ log 33 个（550MB）共
+    **10157 个文件 / 11.2GB**，`/data` 已用 52G→41G；告警库 7609 行、无空/绝对路径；25 首页 12 张现场图加载、无 4xx。
+- **inference 迁移**：25 的 `/data/CT/project/ai/inference`（26GB save+tmp+log）→ `/data/CT/project/ai/gh-aibox-src/inference`；
+  aidetect/aibox-api 的宿主机挂载改到新路径（容器内仍 `/data/CT/project/ai/inference/save` 与 `video_transtation`，
+  .NET 仍 `/app/wwwroot`），DB/前端无需改绝对路径（DB 已改相对）；`.work/deploy_image.sh`、`docker/docker-compose.yml` 同步；
+  `.dockerignore` 增加 `inference/ web/ docs/ api/ src/ tests/ tools/`（此前只忽略 models，改动后 27GB inference 曾导致
+  docker build 上下文暴涨卡住，已修复）。
+- **68 覆盖部署（全部完成，任务按用户决定不启动）**：
+  - 清空：删旧容器 `aidetect(v1.3.0)/nginx/aibox-api` 与全部旧镜像（`docker images -q` 清空，共 6 个旧镜像）、
+    禁用并移除旧 systemd 服务 `aibox-label.service`/`aibox-video.service`（原跑 `gh-aibox-dev` 的 Pillow 标签/视频服务）；
+    删除 `/data/CT/project/ai/gh-aibox-dev`、旧 `inference`（8.2G 旧告警，不迁移）；`models` 移入 `gh-aibox-src/models`
+    （与 25 的 27 个文件 md5 汇总 `45bd23e7…` 一致）；`env` 移入 `gh-aibox-src/env`（1.8G SDK）；`text_1`（1.5G，非部署内容）保留。
+  - 同步：25 侧打包源码（排除 env/build/models/inference，约 112MB）经 25→68 直连 ssh 解压到 68 的 `gh-aibox-src`；
+    配置 DB 由 25 库复制（`sqlite backup`→删 `tb_alarm`/`tb_task_logs`→vacuum，2.6MB），68 旧库备份
+    `db_data/data.db.bak_before_iter127` 后替换；前端 dist 用最新构建（index-BcCCJFSL.js，旧 dist 备份 `dist.bak_before_iter127`）；
+    nginx 配置用 25 当前版（IP 换 .68，旧配置备份 `default.conf.bak_before_iter127`；旧配置里有 `/aibox/+data` 绝对路径 alias，
+    新配置已不需要）；镜像从 25 导入 `aibox-api:latest`（25 的版本）与 `nginx:1.27.0`；68 上重新 cmake 编译 + docker build
+    `aidetect:v1.4.79`（1.9GB）。68 配置计数：channels 86 / tasks 116 / task_algo 1203 / task_area 39 / alarm_type 11（含软删）/
+    algo_mode 14（含软删）/ algo_config 101（含软删）/ param 7 / user 1 / alarm 0 / task_logs 0（与 25 一致）。
+  - 启动：68 上按决定“配置一致即可、不用启动”→ `update tb_task set status=2`（116 条全停），AI reconcile 停掉全部任务；
+    最终 `AI running 0`。容器：`aidetect:v1.4.79`（host 网络，挂载 gh-aibox-src/models 与 gh-aibox-src/inference）、
+    `aibox-api:latest`（25 镜像 + `-e AITask__BaseUrl=http://10.10.206.68:9000/` 覆盖镜像里的 .25，端口 1001→8080，
+    挂载新 inference/save 到 /app/wwwroot）、`nginx:1.27.0`（80/443，挂载 68 原 nginx 目录）；web 200。
+    验证 .NET→AI：`/aibox/api/Device/GetOccupancy` 返回 AI 数据（CPU 53/MEM 7/TPU 30，证明 BaseUrl 覆盖生效）。
+  - 68 告警/任务运行：因网络原因（见下）未启动；68 的 retention timer 已安装。
+- **重点网络分析：为什么 25 能通、68 不能**：
+  - 不是本机防火墙/路由问题：68 `iptables` 全 ACCEPT（无 OUTPUT 规则）、`ufw inactive`、无 proxy 环境变量；25/68 默认网关同为
+    `10.10.207.254`（同 MAC），`ip route get` 对目标均走 eth0；25 的额外路由只是 DHCP 带来的同网关 scope link。
+  - 68 处于**上网行为管理/安全准入网关**之后：`http://117.88.69.250/` 从 68 访问返回 155 字节 JS 跳转到
+    `http://zr.ccgdc.com?bas=10.10.66.18&...&tbclientip4=10.10.206.68`（门户）；`www.baidu.com` 在 68 被解析为门户
+    `10.10.66.18`（25 解析为真实公网 IP）；被禁端口 `nc` 立刻 `Connection refused`，tcpdump 显示 SYN 发出后 ~0.1ms 就收到
+    **伪装成目的地址的 RST**（随后 ~56ms 真实 SYN-ACK 才到），说明中间设备主动 RST，非服务器问题。端口实测（68）：
+    `10.10.69.250:443/554`、`117.88.69.250:9193`、`223.5.5.5:53`、`8.8.8.8:53`、`203.205.90.130:8755` 全不通；
+    `10.10.69.250:80`、`117.88.69.250:80` 通（被 HTTP 门户接管）；`10.10.206.107:8554`、`10.10.207.241:554/80` 通；
+    `example.com:443` 通（可能白名单）。25：`117.88.69.250:9193`、`10.10.69.250:443/554`、`203.205.90.130:8755`、
+    `223.5.5.5:53` 全通，`117.88.69.250:80` 不通；25 的 DNS 来自 DHCP（10.10.55.3，域名 ccgdc.com），68 的 netplan 是静态
+    公网 DNS（223.5.5.5/223.6.6.6）且实际被劫持为门户 10.10.66.18；68 即使指定 `@10.10.55.3` 的 UDP DNS 结果也不正常。
+  - 结论：25 在受信任/已放通的网段（或按源 IP 加白），68 在准入受限网段，需网络管理员给 68 开通与 25 相同的出网白名单：
+    `117.88.69.250:9193`（gcloud 接口）、`10.10.69.250:443/554`（ISC）、gcloud 返回的外网流媒体地址（如 `203.205.90.130:8755`）、
+    以及内网 DNS `10.10.55.3`；或把 68 换到 25 的网段/策略。备选：68 改 DHCP（与 25 一致，但需确认该端口策略）。
+  - 另：25 上 gcloud 部分 code 返回“设备不在线”但沿用内存里已缓存 url（当前 25 有 15/21 正常、6 个 connecting）；
+    68 全新启动无缓存，即使放通网络，这些 code 也需设备在线后才能取流。25 与 68 同时跑同一批源会互相占流
+    （10.10.206.107:8554 只够 2 路，25 自己也只有 2 路 RTSP ok），所以 68 任务暂不启动也是合理的。
+- **部署脚本/文档**：`.work/deploy_aibox_api.sh`（按 IP 重建 .NET 容器，带 AITask__BaseUrl）、
+  `.work/deploy_fresh_aidetect.sh`（68 全新创建 aidetect）、`.work/deploy_image.sh`（挂载改为 gh-aibox-src/inference）、
+  `.work/box_sync_src.ps1`（同步全部 src）；CONVENTIONS/README/SOLUTION/INTERFACES/ARCHITECTURE/
+  KNOWN-ISSUES/REQUIREMENTS 已更新（模型与 inference 都在 `gh-aibox-src`；告警媒体相对路径+no-video 标记；双盒约定）。
 ### 迭代 126 — 2026-12-17 — 工作区/盒子清理与源码路径统一（gh-aibox-src + models 移入；运维）
 
 - **需求**：清理本机工作区中除项目开发区/other_project/reference/skill/test 外的无用文件夹；删除盒子旧镜像与
