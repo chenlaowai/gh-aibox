@@ -1880,6 +1880,20 @@ private:
                   });
         if (static_cast<int>(crop_persons.size()) > max_crop_persons_)
             crop_persons.resize(static_cast<size_t>(max_crop_persons_));
+        // 2026-12-18 (v1.4.80): expire alarm-target state every round, even when
+        // an algorithm has no detections this round.  update_alarm() returns
+        // early on empty dets and several crop branches only call it when they
+        // have detections; without this loop a confirmed/pending target could
+        // survive any long gap without detections.  A later re-appearance then
+        // matched the stale target and alarmed immediately (repeat branch / old
+        // first_seen), bypassing the per-algorithm 持续确认 (task_19 16:55:40).
+        {
+            const int64_t prune_now = now_ms();
+            for (auto& rt : models_) {
+                if (!rt->spec || rt->base_only) continue;
+                prune_alarm_targets(*rt, prune_now);
+            }
+        }
         // ---- 人员聚集 (production PeopleMethod minor 224, reference
         // `_run_people_gather`) ----
         // Each person box is expanded into a SQUARE candidate of width
@@ -3511,11 +3525,35 @@ private:
             df.write(reinterpret_cast<const char*>(buf.data()), buf.size());
         }
         return buf;    }
+    // 2026-12-18 (v1.4.80): shared TTL aging for alarm targets.  Confirmed
+    // targets are forgotten after 2 s without hits; pending targets survive
+    // max(3 s, keep + grace + 1 s).  Must run before matching (and on frames
+    // without detections), otherwise a stale target matches a re-appearing
+    // person and fires without satisfying 持续确认.
+    static void prune_alarm_targets(ModelRuntime& rt, int64_t now) {
+        const int64_t base_keep_ms = static_cast<int64_t>(
+            (rt.config.keep_sec > 0 ? rt.config.keep_sec : 3.0f) * 1000.0f);
+        const int64_t grace_ms = std::max<int64_t>(2500, base_keep_ms);
+        const int64_t plain_ttl_ms =
+            std::max<int64_t>(3000, base_keep_ms + grace_ms + 1000);
+        bool any_confirmed = false;
+        for (size_t i = 0; i < rt.targets.size();) {
+            const int64_t ttl = rt.targets[i].confirmed ? 2000 : plain_ttl_ms;
+            if (now - rt.targets[i].last_seen_ms > ttl) {
+                rt.targets.erase(rt.targets.begin() + static_cast<long>(i));
+                continue;
+            }
+            if (rt.targets[i].confirmed) any_confirmed = true;
+            ++i;
+        }
+        rt.confirmed = any_confirmed;
+    }
     bool update_alarm(ModelRuntime& rt, std::vector<Detection>& dets,
                       sail::BMImage& frame, sail::Bmcv& bmcv) {
         // Filter before alarm state/count/labels so a target outside the ROI
         // neither alarms nor remains in the preview vector.
         dets = filter_roi(dets, rt, frame.width(), frame.height());
+        prune_alarm_targets(rt, now_ms());
         if (dets.empty()) return false;
         int count = 0;
         for (auto& d : dets)
@@ -7187,7 +7225,6 @@ private:
     std::atomic<bool> font_ok_{false};
 };
 }  // namespace aidetect
-
 
 
 

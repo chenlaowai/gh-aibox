@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 129
+iteration: 130
 updated: 2026-12-17
 commit: -
 -->
@@ -124,6 +124,9 @@ env/sdk/
 - 2026-12-18 宿主恢复链路：`aidetect` 容器 `restart=always`（整机重启后自启）；`aidetect_watchdog.timer` OnBootSec=60s
   （`tools/aidetect_watchdog.{sh,service,timer}`，25/68 均安装）；watchdog 探 `/health` 失败 3 次 `docker restart`，仍失败
   `sysrq-b`（KI-091）。dmabuf 达 recycle 阈值(1350)且无观看者时 AI 进程自我回收（KI-059/KI-060），退出若卡 D 状态需整机重启。
+- 2026-12-18（v1.4.80）：`task.hpp` 新增 `prune_alarm_targets()`（confirmed 2s / pending max(3s,keep+grace+1s)），在
+  `update_alarm()` 提前 return 之前及每帧所有非 base 模型上清理过期目标，避免旧 confirmed/pending 目标命中后续检出而绕过
+  keep（KI-092）。
 ### 当前服务数据流
 
 1. `POST /task/start` → `TaskManager::fetch_config`（后端 `TaskAlgoConfigDetail`，本地可用 `AIDETECT_CONFIG_FILE`）→ 分配 `(group,slot)` → 创建 `Task` 线程。

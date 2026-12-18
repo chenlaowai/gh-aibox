@@ -1,11 +1,41 @@
 <!-- pm:meta
-iteration: 129
+iteration: 130
 updated: 2026-12-17
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 130 — 2026-12-18 — 分析“集团压测任务_19 16:55:40 告警时人只出现约 2 秒”：告警目标 TTL 未清理导致 keep=5s 被绕过（v1.4.80）
+
+- **现象**：2026-12-18 16:55:40 `集团压测任务_19`（`746042ba-0d0a-43b2-bd33-c61a8a7506fe`，gcloud
+  `11000000021322002998`）告警类别 `未穿反光衣`（vest 模型），视频里人（黄色安全帽、荧光背心）只出现约 2 秒就告警。
+- **任务配置**：vest `helmet_3cls_no_vest_sec=5`（持续确认 5s）、`exceed_num=1`、`helmet_3cls_no_vest_alarm_sec=600`；
+  任务 `cooldownTime=3`（分钟）、`videoDuration=10`、录制回溯比例 0.5（预期 5s+5s）。
+- **取证**：
+  - 告警图 OSD 时间 16:55:39、DB/日志告警时间 16:55:40；视频 8.84s（日志 `packet ring clip frames=222 duration_ms=8839`），
+    起始 OSD 16:55:31。按 5fps 抽帧/裁剪看，人（黄帽+荧光背心）约 **16:55:37.4** 从画面下边缘进入，**约 2 秒后**（16:55:39）就是告警图；
+    告警时刻图片在视频末尾（≈第 8.4s），说明这段片段约 7.4s 是什么都没有的前导（片段取窗/后段问题另见下方）。
+  - AI 日志：此前 vest 告警在 16:32:21（16:32:01、16:32:21、16:33:43 有 vest 检出）；**16:33:43 到 16:55:40 之间没有任何 vest 检出**；
+    16:55:40 `base people deep=1 boxes=1 best=0.816406`（人第一次被基座检测到）→ 同一秒 `model=vest detections=1
+    box=1035,580,1179,719` → `alarm gate open model=vest gap_ms=600000` → `ALARM`，**没有 5s 持续确认**。
+- **根因（AI `update_alarm` 目标状态过期 bug）**：`update_alarm()` 在 `dets.empty()` 时**提前 return**，而 target 的 TTL 清理在函数末尾；
+  且 helmet_v3/boat 等分支只在 `attrs` 非空时才调用 `update_alarm`。导致无检出期间 `rt.targets` 里的 confirmed/pending 目标**永不老化**：
+  1) 16:32/16:33 的 confirmed 目标（last_seen 16:33:43，rect 1121,602,1208,719）一直留在内存；16:55:40 新检出
+     （1035,580,1179,719，IoU≈0.29 > 匹配阈值 0.12）命中旧 confirmed 目标，走 `else if (st.confirmed && alarm_due)`（上次告警
+     16:32:21 + 600s 已到）→ **立即**出告警，绕过 5s keep；
+  2) pending 目标同理：如 16:32:01 一次短暂检出 + 16:32:21 再出现（间隔 20s > 设计 plain TTL 11s）也能累计 first_seen 触发告警。
+- **修复（v1.4.80）**：`src/task.hpp` 新增 `prune_alarm_targets()`（confirmed TTL 2s，pending TTL = max(3s, keep+grace+1s)），
+  在 `update_alarm()` 过滤 ROI 后、`dets.empty()` 提前 return 之前先清理；并在每帧 crop 算法之前对所有非 base 模型调用一次
+  （覆盖只在有检出时才调 `update_alarm` 的分支）。过期目标不再参与匹配，重新出现必须按 keep 从头计时。
+- **验证**：25 重建 `aidetect:v1.4.80` 并切换，`reconcile: started=21`；当前 21 任务运行（15 ok / 6 connecting，connecting 为
+  gcloud 设备离线/504 等既有源问题），新告警仍正常入库（相对路径、无 ArgumentOutOfRange）。68 同步部署 v1.4.80（任务仍全部
+  status=2 不启动）。后续同源再次告警时可看日志是否满足 ≥5s 持续确认（不再复现 16:55:40 的“刚出现就告警”）。
+- **附带观察（未改，另行确认）**：
+  1) 这段告警视频只有 8.84s（配置 10s、回溯 0.5 应约 5s+5s），实际为约 7.4s 前导 + 人出现后约 1.5s 就结束，告警图在片段末尾；
+     这是既有“片段取窗/后段”问题（README 下一步有记录），会让观感更像“人一出现就告警”，与 keep 被绕过的 bug 是两件事。
+  2) 从抽帧看此人像是穿着荧光/反光背心且只露出画面上边缘以下的上半身（检测框 1035,580,1179,719 紧贴画面下边缘），模型判
+     “未穿反光衣”本身也可能是误判（基座 people 置信度仅 0.816，刚过 0.8 阈值），建议另做该场景精度复核。
 ### 迭代 129 — 2026-12-18 — 25 实时预览转圈事件：dmabuf 回收→退出卡 D 状态→watchdog 强制重启→重启后 aidetect 未自启（已恢复+加固）
 
 - **现象（11:16 用户反馈）**：25 实时预览一直转圈。排查：主机 uptime 2min（**11:15 整机重启**）；`aidetect` 容器

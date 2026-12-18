@@ -2329,3 +2329,12 @@ commit: -
   `.gitignore` 忽略 `alarm_events/` 与 `inference/`。无 AI/后端代码或镜像变化（仍 v1.4.79）、DB 相对路径与前端不变。
 - 代价：目录名多一层（alarm_events）；老项目目录与告警目录分离，`.work` 脚本与工具需继续按新默认路径维护；`.dockerignore` 必须保留
   `alarm_events/` 以免 16GB+ 告警文件进入镜像构建上下文。
+### ADR-156 告警目标状态每帧/匹配前按 TTL 清理，过期目标不得参与匹配（v1.4.80，2026-12-18）
+
+- 背景：`update_alarm()` 用 `dets.empty()` 提前 return，把 target TTL 清理留在函数末尾，且部分裁剪分支只在有检出时调用它；
+  导致无检出期间 confirmed/pending 目标长期存活。人离开很久后再在同一区域出现，会命中旧 confirmed 目标走重复告警分支
+  （alarm_due 已到）或累计旧 first_seen，直接绕过“持续确认 keep”（实例：集团压测任务_19 16:55:40，keep=5s，人出现约 2s 即告警）。
+- 决定：抽出 `prune_alarm_targets()`（confirmed TTL 2s；pending TTL = max(3s, keep+grace+1s)）；每帧在裁剪算法前对所有非 base
+  模型清理一次；`update_alarm()` 在 ROI 过滤后、`dets.empty()` 判断前先清理再匹配。匹配只针对仍存活的目标；保持原 keep 语义：
+  目标连续（允许不超过 TTL 的短间隔）存在 ≥keep 才确认；confirmed 目标离开 >2s 后重新出现须重新计时。
+- 代价：稀疏检出（间隔超过 confirmed 2s / pending TTL）的重复告警会减少（符合参考语义）；每帧多一遍很小的目标列表清理。

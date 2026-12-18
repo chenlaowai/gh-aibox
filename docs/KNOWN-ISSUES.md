@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 129
+iteration: 130
 updated: 2026-12-17
 commit: -
 -->
@@ -881,3 +881,15 @@ commit: -
 - 关联：根因/触发仍是 KI-059（dmabuf 增长，重连风暴/解码器重建路径）与 KI-060（D 状态退出卡死、只能整机重启）；详见
   PROGRESS 迭代 129。快速判断方法：`docker ps -a`（aidetect 是否 Exited）、`/var/log/aidetect-watchdog.log`、
   `docker logs aidetect | grep -E 'resource:|recycle|preview stalled'`。
+### KI-092（已修复，v1.4.80）告警目标 TTL 在无检出时不清理 → 旧 confirmed 目标命中新检出，绕过 keep（5s）立即告警
+
+- 现象：2026-12-18 16:55:40 集团压测任务_19 未穿反光衣告警，配置持续确认 5s，但视频里人（约 16:55:37.4 进入画面）约 2s 后就告警；
+  日志显示 16:33:43~16:55:40 无 vest 检出，16:55:40 首次检出同秒就 `alarm gate open`。
+- 根因：`update_alarm()` 在 `dets.empty()` 时 `return false` 在 target TTL 清理之前；helmet_v3/boat 等分支仅在 attrs 非空时调用
+  `update_alarm`。无检出期间 `rt.targets` 的老 confirmed/pending 目标（TTL 本应 2s / max(3s,keep+grace+1s)）一直保留；新检出按
+  IoU/中心距命中旧目标（16:33:43 的框 1121,602,1208,719 与 16:55:40 的 1035,580,1179,719 IoU≈0.29 > 0.12），进入
+  `st.confirmed && alarm_due` 分支（上次告警 16:32:21+600s 已到）立即告警；pending 目标同样可跨长间隔累计 first_seen。
+- 修复（v1.4.80）：新增 `prune_alarm_targets()`（confirmed 2s，pending max(3s, keep+grace+1s)），在 `update_alarm()` 匹配前及
+  每帧对全部非 base 模型先清理；过期目标不再匹配，重新出现须重新满足 keep。
+- 验证：25/68 部署 v1.4.80；25 `reconcile started=21`、任务 21 运行（15 ok / 6 connecting 为既有源问题）、新告警正常；
+  附带：告警片段 8.84s（配置 10s）且告警图在末尾为既有取窗问题；“像穿反光背心”可能是独立误判，见 PROGRESS 迭代 130。
