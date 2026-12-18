@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 128
+iteration: 129
 updated: 2026-12-17
 commit: -
 -->
@@ -28,6 +28,7 @@ commit: -
   03:30，读 `RecordKeepAlarmInfo` 天数，清 `alarm_events/save` 孤儿文件、`alarm_events/video_transtation` 与
   `/data/CT/project/ai/inference/log` 的旧文件；25 与 68 均已安装）。.NET 的 `DeleteSystemAlarmEventAsync` 负责删 `tb_alarm` 行及
   其图片/视频（依赖相对路径与 `no-video.mp4` 标记，见 KI-087）。
+- 宿主自启（2026-12-18 起）：`aidetect` 容器 `restart=always`；`aidetect_watchdog.timer` `OnBootSec=60s`（首探更快）；25 与 68 都已安装并启用 watchdog。整机重启后 aidetect 直接自启，不再等 watchdog；若容器仍 Exited，看 `/var/log/aidetect-watchdog.log` 与 `docker logs aidetect | grep -E 'resource:|recycle'`（dmabuf 回收/复位）。
 ## 技术栈与版本
 
 - 语言 / 标准：官方 demo 与 sail 源码按 C++14；**新服务端代码用 C++17**，不要为了复用 demo 把新代码降回 C++14。

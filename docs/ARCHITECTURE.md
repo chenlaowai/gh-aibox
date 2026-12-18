@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 128
+iteration: 129
 updated: 2026-12-17
 commit: -
 -->
@@ -121,6 +121,9 @@ env/sdk/
   `aibox-api` 用 `-e AITask__BaseUrl=http://<box>:9000/` 覆盖镜像内地址（网络代理/端口 1001→8080）。68 上 `aidetect:v1.4.79` 由
   本机源码重新编译构建，`aibox-api:latest` 与 `nginx:1.27.0` 从 25 导入；68 处网络准入受限网段，任务配置与 25 一致但全部
   `status=2` 未启动（KI-088/089）。
+- 2026-12-18 宿主恢复链路：`aidetect` 容器 `restart=always`（整机重启后自启）；`aidetect_watchdog.timer` OnBootSec=60s
+  （`tools/aidetect_watchdog.{sh,service,timer}`，25/68 均安装）；watchdog 探 `/health` 失败 3 次 `docker restart`，仍失败
+  `sysrq-b`（KI-091）。dmabuf 达 recycle 阈值(1350)且无观看者时 AI 进程自我回收（KI-059/KI-060），退出若卡 D 状态需整机重启。
 ### 当前服务数据流
 
 1. `POST /task/start` → `TaskManager::fetch_config`（后端 `TaskAlgoConfigDetail`，本地可用 `AIDETECT_CONFIG_FILE`）→ 分配 `(group,slot)` → 创建 `Task` 线程。

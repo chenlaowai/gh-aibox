@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 128
+iteration: 129
 updated: 2026-12-17
 commit: -
 -->
@@ -10,6 +10,12 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-18 25 实时预览转圈事件（八十九，已恢复）**：11:08 AI 因 dmabuf 超过回收阈值（1413，阈值 recycle 1350）在无观看者时
+  自我回收，退出时线程卡在 VPU/JPU 驱动（D 状态，`docker restart` 120s 超时）；宿主 watchdog 于 11:15 强制 sysrq-b 重启整机。
+  重启后 `aidetect`（`unless-stopped`）未自启，watchdog 首探在 11:18 才把它拉起，故 11:08~11:18 实时预览无帧转圈。现已恢复：
+  21 任务运行（18 ok / 3 connecting 为既有源问题），Playwright 预览 9 秒收到 29.6MB 帧/1920×1080 canvas；刷新页面即可。
+  加固（两盒）：`aidetect` 容器 `restart=always`；watchdog timer `OnBootSec=3min→60s`；68 补装 `/usr/local/bin/aidetect_watchdog.sh`
+  + service + timer。根因仍是 KI-059（dmabuf 增长，保护回收）+ KI-060（D 状态退出卡死），参见 KI-091。
 - **2026-12-17 目录纠正：inference 回原位置、告警媒体独立到 gh-aibox-src/alarm_events（八十八，布局）**：按需求方说明，
   `/data/CT/project/ai/inference` 是老项目（旧 Python 服务）目录，**两盒均放回原位置**（25 原有内容；68 从 25 复制老项目文件，
   仍无旧告警）；告警图片/视频及临时片段独立到 `/data/CT/project/ai/gh-aibox-src/alarm_events/{save,video_transtation}`；
@@ -135,6 +141,12 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-18 25 实时预览转圈事件（八十九，已恢复）**：11:08 AI 因 dmabuf 超过回收阈值（1413，阈值 recycle 1350）在无观看者时
+  自我回收，退出时线程卡在 VPU/JPU 驱动（D 状态，`docker restart` 120s 超时）；宿主 watchdog 于 11:15 强制 sysrq-b 重启整机。
+  重启后 `aidetect`（`unless-stopped`）未自启，watchdog 首探在 11:18 才把它拉起，故 11:08~11:18 实时预览无帧转圈。现已恢复：
+  21 任务运行（18 ok / 3 connecting 为既有源问题），Playwright 预览 9 秒收到 29.6MB 帧/1920×1080 canvas；刷新页面即可。
+  加固（两盒）：`aidetect` 容器 `restart=always`；watchdog timer `OnBootSec=3min→60s`；68 补装 `/usr/local/bin/aidetect_watchdog.sh`
+  + service + timer。根因仍是 KI-059（dmabuf 增长，保护回收）+ KI-060（D 状态退出卡死），参见 KI-091。
 - **2026-12-17 目录纠正：inference 回原位置、告警媒体独立到 gh-aibox-src/alarm_events（八十八，布局）**：按需求方说明，
   `/data/CT/project/ai/inference` 是老项目（旧 Python 服务）目录，**两盒均放回原位置**（25 原有内容；68 从 25 复制老项目文件，
   仍无旧告警）；告警图片/视频及临时片段独立到 `/data/CT/project/ai/gh-aibox-src/alarm_events/{save,video_transtation}`；
@@ -221,6 +233,9 @@ commit: -
   解码实测仅 10~17fps，无法 25fps 实时。详见 PROGRESS 迭代 110。
 ## 下一步
 
+- **dmabuf 增长/偶发整机重启（KI-059/KI-060/KI-091）**：当前靠“dmabuf>1350 空闲时进程回收 + 宿主 watchdog（失败 3 次 restart、
+  仍失败 sysrq-b）”兜底；若 25 再次出现预览转圈，先看 `docker ps -a` 的 aidetect 是否 Exited、`/var/log/aidetect-watchdog.log` 与
+  `docker logs aidetect | grep -E 'resource:|recycle'`。可考虑夜间低峰定时重启 AI 或继续定位解码器 dmabuf 泄漏（需评估任务中断）。
 - **目录约定（2026-12-17 起）**：老项目在 `/data/CT/project/ai/inference`（不参与新部署）；告警媒体在
   `/data/CT/project/ai/gh-aibox-src/alarm_events/{save,video_transtation}`；模型在 `gh-aibox-src/models`；最新源码在
   `/data/CT/project/ai/gh-aibox-src`（两盒相同）。`.work/recreate_aidetect.sh` 可在不重建镜像的情况下按当前 env 重挂载 aidetect。
@@ -799,6 +814,9 @@ commit: -
 
 ## 下一步
 
+- **dmabuf 增长/偶发整机重启（KI-059/KI-060/KI-091）**：当前靠“dmabuf>1350 空闲时进程回收 + 宿主 watchdog（失败 3 次 restart、
+  仍失败 sysrq-b）”兜底；若 25 再次出现预览转圈，先看 `docker ps -a` 的 aidetect 是否 Exited、`/var/log/aidetect-watchdog.log` 与
+  `docker logs aidetect | grep -E 'resource:|recycle'`。可考虑夜间低峰定时重启 AI 或继续定位解码器 dmabuf 泄漏（需评估任务中断）。
 - **目录约定（2026-12-17 起）**：老项目在 `/data/CT/project/ai/inference`（不参与新部署）；告警媒体在
   `/data/CT/project/ai/gh-aibox-src/alarm_events/{save,video_transtation}`；模型在 `gh-aibox-src/models`；最新源码在
   `/data/CT/project/ai/gh-aibox-src`（两盒相同）。`.work/recreate_aidetect.sh` 可在不重建镜像的情况下按当前 env 重挂载 aidetect。

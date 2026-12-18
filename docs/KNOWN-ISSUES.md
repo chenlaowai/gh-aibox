@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 128
+iteration: 129
 updated: 2026-12-17
 commit: -
 -->
@@ -870,3 +870,14 @@ commit: -
   容器内仍挂载为 `/data/CT/project/ai/inference/save`、`/data/CT/project/ai/inference/video_transtation`，.NET 挂 `alarm_events/save`
   到 `/app/wwwroot`；`tools/purge_orphan_media.py` 默认按此路径清理；`.dockerignore` 已忽略 `alarm_events/` 与 `inference/`。
 - 历史条目 KI-087 中提到当时路径 `gh-aibox-src/inference/save` 为 2026-12-17 前半天的临时布局，后按本条纠正。
+### KI-091（已缓解，2026-12-18）整机重启后 aidetect 未自启；watchdog 开机 3 分钟才首探 → 预览转圈空窗
+
+- 现象：2026-12-18 11:08 25 的 AI 进程因 dmabuf=1413 超过 recycle 阈值（1350，无观看者）自我回收，退出时线程卡在 VPU/JPU
+  驱动（D 状态），`docker restart` 120s 超时；宿主 watchdog 11:15 强制 sysrq-b 重启整机。重启后 `aidetect` 容器为
+  `Exited(255)`（`restart=unless-stopped` 未自启，RestartCount=0），watchdog `OnBootSec=3min` 使首次探活在 11:18:13，才
+  `docker restart` 拉起（11:18:19 health 401、11:18:42 21 任务启动）。11:08~11:18 预览一直转圈。
+- 处理：两盒 `docker update --restart=always aidetect`；watchdog timer `OnBootSec=3min→60s`（仓库 `tools/aidetect_watchdog.timer`
+  同步）；68 原先没装 watchdog，已补装 `tools/aidetect_watchdog.sh`（/usr/local/bin）+ service + timer（enable --now）。
+- 关联：根因/触发仍是 KI-059（dmabuf 增长，重连风暴/解码器重建路径）与 KI-060（D 状态退出卡死、只能整机重启）；详见
+  PROGRESS 迭代 129。快速判断方法：`docker ps -a`（aidetect 是否 Exited）、`/var/log/aidetect-watchdog.log`、
+  `docker logs aidetect | grep -E 'resource:|recycle|preview stalled'`。

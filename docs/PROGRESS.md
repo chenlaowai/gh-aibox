@@ -1,11 +1,34 @@
 <!-- pm:meta
-iteration: 128
+iteration: 129
 updated: 2026-12-17
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 129 — 2026-12-18 — 25 实时预览转圈事件：dmabuf 回收→退出卡 D 状态→watchdog 强制重启→重启后 aidetect 未自启（已恢复+加固）
+
+- **现象（11:16 用户反馈）**：25 实时预览一直转圈。排查：主机 uptime 2min（**11:15 整机重启**）；`aidetect` 容器
+  `Exited(255)`（started 12-17 22:21 → finished 11:15:29），9000 未监听；`aibox-api`（1001）与 `nginx` 正常。即预览转圈期间
+  （约 11:08~11:18）AI 服务不在，不是预览页面卡死。
+- **事件链**：
+  1. AI 进程（12-17 22:21 起长跑）dmabuf 持续偏高：10:28 `dmabuf=1350 (soft 1000, recycle 1350, hard 1500)`；10:29~11:04
+     多次 `above recycle threshold 1350 but viewers are active; waiting for idle`；11:08 `dmabuf=1413`。
+  2. 11:08:18 无观看者 → 保护机制 `recycling process`；退出时线程卡在 VPU/JPU 驱动（dockerd 11:11:14
+     `failed to exit within 10 seconds of SIGKILL`；内核 `can't get lock, core:2` 重复），`docker restart` 挂住。
+  3. 宿主 `aidetect_watchdog`：11:08:44/11:09:54/11:11:04 连续 3 次 `/health` 失败 → `docker restart` 120s 超时（rc=124）
+     → 11:15:04 判定驱动锁只能整机清，`sync; sysrq-b` 强制重启（11:15:20 开机）。
+  4. 重启后 `aidetect` 为 Exited(255)：`restart=unless-stopped` 未自启；watchdog 的 `OnBootSec=3min` 使首次探活在
+     11:18:13，随后 `docker restart` 拉起容器，11:18:19 `/health` 恢复（401），11:18:42 `reconcile: started=21`。
+- **恢复与验证**：当前 21 任务运行（18 ok / 3 connecting：`1f02f862`、`4d914713` gcloud 设备离线、`925ece7c` 源 404 等既有源问题）；
+  Playwright 打开实时预览：1 个 WS，9 秒收到 29.6MB 帧，3 张图片加载 + 1920×1080 canvas，无 4xx/PAGEERROR（截图
+  `.work/ui_preview25_after_recovery.png`）；浏览器若仍转圈刷新一下即可。
+- **加固（两盒）**：`docker update --restart=always aidetect`（重启后容器直接自启，不再等 watchdog；25/68 已生效）；
+  `aidetect_watchdog.timer` `OnBootSec=3min→60s`（25 已改、仓库 tools 同步；**68 原先没有 watchdog，已安装
+  `/usr/local/bin/aidetect_watchdog.sh` + `aidetect_watchdog.{service,timer}` 并启用**）。未改 AI 代码/镜像（仍 v1.4.79）。
+- **遗留/风险**：根因仍是 KI-059（重连风暴/解码器重建时 dmabuf 增长，到 1350 空闲回收）与 KI-060（线程 D 状态退出卡死只能
+  整机重启），本次是保护机制按设计触发；若再次发生，可考虑夜间低峰定时重启 AI（需评估任务中断）或继续定位解码器 dmabuf 泄漏。
+  25 当前任务 18/21 ok，3 个 connecting 为既有源问题（gcloud 设备离线/测试源 404）。
 ### 迭代 128 — 2026-12-17 — 目录纠正：inference 老项目回原位置，告警媒体独立到 gh-aibox-src/alarm_events（两盒）
 
 - **背景**：需求方指出 `inference` 是老项目（旧 Python 服务）目录，应留在 `/data/CT/project/ai/inference`；告警事件（图片/视频）
