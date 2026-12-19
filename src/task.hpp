@@ -6348,8 +6348,13 @@ private:
         // has arrived, so the ring must additionally hold `post` seconds or the
         // pre-roll gets trimmed away while waiting (seen 2026-12-04 with
         // ratio=0.3: 8s ring, 7s post => only 1s of pre-roll left and the clip
-        // came out 8s instead of 10s).  margin = post + 2 keeps the full window.
-        const int margin = post + 2;
+        // came out 8s instead of 10s).  v1.4.81: the start snaps to the
+        // nearest keyframe and the post-roll is scaled to keep the configured
+        // pre:post ratio, so keep extra headroom for the keyframe snap and the
+        // longer post (keep = pre + post + 6s).  A cold/short ring yields a
+        // proportionally shorter clip around the image instead of dropping the
+        // pre-roll.
+        const int margin = post + 6;
         recorder_->start(rec_url, pre, post, margin, ring_mb);
         log_info(cfg_.task_id + " alarm packet ring started pre=" +
                  std::to_string(pre) + " post=" + std::to_string(post) +
@@ -6373,7 +6378,7 @@ private:
         // that bypass the gateway.
         int bias_ms = 0;
         if (const char* v = std::getenv("AIDETECT_ALARM_BIAS_MS"))
-            bias_ms = std::max(0, std::atoi(v));
+            bias_ms = std::atoi(v);  // may be negative (window later)
         auto r = recorder_->request_clip(
             alarm_ms - bias_ms, out, (pre_alarm_seconds_.load() + post + 20) * 1000);
         if (!r.ok) {
@@ -6389,7 +6394,9 @@ private:
         if (r.duration_ms * 10 < want_ms * 8) {
             log_warn(cfg_.task_id + " packet ring clip shorter than configured: " +
                      std::to_string(r.duration_ms) + "ms of " +
-                     std::to_string(want_ms) + "ms (cold start / short ring)");
+                     std::to_string(want_ms) +
+                     "ms (keyframe-snapped pre/post kept the ratio; or cold "
+                     "start / short ring)");
         }
         std::error_code ec;
         if (!std::filesystem::exists(out) ||
@@ -7225,8 +7232,6 @@ private:
     std::atomic<bool> font_ok_{false};
 };
 }  // namespace aidetect
-
-
 
 
 

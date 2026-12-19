@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 129
-updated: 2026-12-17
+iteration: 131
+updated: 2026-12-19
 commit: -
 -->
 
@@ -29,6 +29,7 @@ commit: -
   `/data/CT/project/ai/inference/log` 的旧文件；25 与 68 均已安装）。.NET 的 `DeleteSystemAlarmEventAsync` 负责删 `tb_alarm` 行及
   其图片/视频（依赖相对路径与 `no-video.mp4` 标记，见 KI-087）。
 - 宿主自启（2026-12-18 起）：`aidetect` 容器 `restart=always`；`aidetect_watchdog.timer` `OnBootSec=60s`（首探更快）；25 与 68 都已安装并启用 watchdog。整机重启后 aidetect 直接自启，不再等 watchdog；若容器仍 Exited，看 `/var/log/aidetect-watchdog.log` 与 `docker logs aidetect | grep -E 'resource:|recycle'`（dmabuf 回收/复位）。
+- 告警片段（2026-12-19 v1.4.81 起）：包环时钟必须跟随真实到达时间（`AlarmRingRecorder::loop` 每包 slew，不得用首包 DTS 锚定后长期漂移）；片段从距 `alarm-pre` 最近的关键帧起播（距锚点 ≥1s），`post` 按 `pre_actual×post_/pre_` 缩放以保持回溯比例；环 keep=pre+post+6s；`AIDETECT_ALARM_BIAS_MS` 可正可负（默认 0）。代价：总时长随 GOP 变化，比例优先（KI-074/ADR-157）。
 ## 技术栈与版本
 
 - 语言 / 标准：官方 demo 与 sail 源码按 C++14；**新服务端代码用 C++17**，不要为了复用 demo 把新代码降回 C++14。

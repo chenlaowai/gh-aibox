@@ -88,7 +88,11 @@ public:
         // The clip is `pre + post` long.  When the ring is still cold the
         // post-roll is extended by the missing pre-roll (see write trigger in
         // loop()), so the deadline must cover the whole window plus slack.
-        req_.deadline_ms = alarm_wall_ms + 1000LL * (pre_ + post_ + 12);
+        // 2026-12-19 (v1.4.81): the post-roll is now scaled to keep the
+        // configured pre:post ratio around the alarm image after the start
+        // snaps to a keyframe; allow the extended window plus slack.
+        req_.deadline_ms =
+            alarm_wall_ms + 1000LL * (pre_ + post_) * 3 + 15000;
         req_.hard_deadline_ms = wall_now_ms() + timeout_ms;
         cv_.notify_all();
         cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms),
@@ -212,15 +216,84 @@ private:
         return static_cast<int64_t>(ts * av_q2d(in.tb) * 1000000.0);
     }
 
+    // 2026-12-19 (v1.4.81): choose the clip start packet.
+    //
+    // The clip must begin on a keyframe (otherwise the HEVC/H.264 decoder
+    // cannot open it), but picking the LAST keyframe at/before alarm-pre
+    // extends the pre-roll by up to one GOP and leaves the alarm image at the
+    // end of the clip (pre >> post).  Pick the keyframe nearest the requested
+    // pre-roll start instead, still safely before the alarm image; the write
+    // trigger then scales the post-roll so the alarm image sits at the
+    // configured 回溯比例 (pre/(pre+post)) of the clip.
+    int choose_clip_start(const Req& req) const {
+        if (ring_.empty()) return -1;
+        int64_t start_ms = req.alarm_ms - pre_ * 1000LL;
+        if (start_ms < ring_.front().wall_ms) start_ms = ring_.front().wall_ms;
+        // Decode/inference latency makes the alarm image's packet slightly
+        // older than the alarm anchor.  Never start less than 1s before the
+        // anchor, or the image frame itself could be cut off.
+        const int64_t guard_ms = 1000;
+        int best = -1;
+        int64_t best_dist = -1;
+        for (size_t i = 0; i < ring_.size(); ++i) {
+            const Pkt& p = ring_[i];
+            if (p.wall_ms > req.alarm_ms - guard_ms) break;
+            if (!p.key) continue;
+            const int64_t d =
+                p.wall_ms > start_ms ? p.wall_ms - start_ms : start_ms - p.wall_ms;
+            if (best < 0 || d < best_dist) {
+                best_dist = d;
+                best = static_cast<int>(i);
+            }
+        }
+        if (best >= 0) return best;
+        // Fallback (cold start / no usable keyframe before the anchor):
+        // last keyframe at/before the anchor, else the first keyframe after
+        // the requested start, else the first packet at/after the start.
+        int before = -1;
+        for (size_t i = 0; i < ring_.size(); ++i) {
+            if (ring_[i].wall_ms > req.alarm_ms) break;
+            if (ring_[i].key) before = static_cast<int>(i);
+        }
+        if (before >= 0) return before;
+        for (size_t i = 0; i < ring_.size(); ++i) {
+            if (ring_[i].wall_ms >= start_ms && ring_[i].key)
+                return static_cast<int>(i);
+        }
+        for (size_t i = 0; i < ring_.size(); ++i) {
+            if (ring_[i].wall_ms >= start_ms) return static_cast<int>(i);
+        }
+        return -1;
+    }
+    // End of the clip needed to keep the configured pre:post ratio around
+    // the alarm anchor for the currently available keyframe start.
+    int64_t clip_end_for(const Req& req) const {
+        const int first = choose_clip_start(req);
+        if (first < 0) return req.alarm_ms + post_ * 1000LL;
+        const int64_t actual_pre =
+            std::max<int64_t>(0, req.alarm_ms - ring_[first].wall_ms);
+        const int64_t want_post =
+            pre_ > 0 ? static_cast<int64_t>(
+                           actual_pre * static_cast<double>(post_) / pre_ + 0.5)
+                     : post_ * 1000LL;
+        return req.alarm_ms + want_post;
+    }
     bool write_clip(const Req& req, const Input& in, ClipResult& res,
                     int64_t want_end_ms) {
         int64_t start_ms = req.alarm_ms - pre_ * 1000LL;
         int64_t end_ms = want_end_ms > 0 ? want_end_ms
                                          : req.alarm_ms + post_ * 1000LL;
+        const int first_pick = choose_clip_start(req);
         if (!ring_.empty()) {
+            const int64_t first_ms =
+                first_pick >= 0 ? ring_[first_pick].wall_ms : 0;
             log_info("ring window alarm_ms=" + std::to_string(req.alarm_ms) +
                      " start_ms=" + std::to_string(start_ms) +
                      " end_ms=" + std::to_string(end_ms) +
+                     " first_ms=" + std::to_string(first_ms) +
+                     " first_pre_ms=" +
+                     std::to_string(std::max<int64_t>(
+                         0, req.alarm_ms - first_ms)) +
                      " oldest_ms=" + std::to_string(ring_.front().wall_ms) +
                      " newest_ms=" + std::to_string(ring_.back().wall_ms) +
                      " pkts=" + std::to_string(ring_.size()) +
@@ -237,21 +310,7 @@ private:
             res.error = "ring empty";
             return false;
         }
-        // Prefer the last keyframe at/before start (production also keeps a
-        // keyframe-aligned pre-roll; the clip may be a GOP longer than 10s).
-        int first = -1;
-        for (size_t i = 0; i < ring_.size(); ++i) {
-            if (ring_[i].wall_ms > start_ms) break;
-            if (ring_[i].key) first = static_cast<int>(i);
-        }
-        if (first < 0) {
-            for (size_t i = 0; i < ring_.size(); ++i) {
-                if (ring_[i].wall_ms >= start_ms) {
-                    first = static_cast<int>(i);
-                    break;
-                }
-            }
-        }
+        int first = first_pick;
         if (first < 0) {
             res.error = "no packet at start";
             return false;
@@ -271,19 +330,6 @@ private:
             if (last <= first) {
                 res.error = "no packet in window";
                 return false;
-            }
-        }
-        // 2026-12-14: never trade the keyframe for a shorter clip.  Starting on a
-        // mid-GOP packet produced clips the HEVC decoder cannot open ("could not
-        // find ref with POC") and the browser-unplayable MP4 was reported as an
-        // alarm video with 0:00 duration (测试_3, 4K HEVC).  A GOP longer than the
-        // requested pre-roll is fine; production clips are also GOP-aligned.
-        if (!ring_[first].key) {
-            for (size_t i = 0; i < ring_.size(); ++i) {
-                if (ring_[i].wall_ms >= start_ms && ring_[i].key) {
-                    first = static_cast<int>(i);
-                    break;
-                }
             }
         }
         res.started_keyframe = ring_[first].key ? 1 : 0;
@@ -417,29 +463,38 @@ private:
                     wall0_ms_ += (now - wall_ms);
                     wall_ms = now;
                 }
+                // 2026-12-19 (v1.4.81): lock the ring clock to real arrival
+                // time.  avformat's probe buffers several seconds of packets;
+                // anchoring the first post-probe packet to `now` left the ring
+                // 2-4 s AHEAD of wall time (the buffered packets are then read
+                // in a burst, each with increasing DTS).  request_clip waited
+                // for alarm+post in RING time, so the post-roll finished 2-4 s
+                // early and the real window was shifted: the alarm image
+                // landed near the end of the clip (pre >> post).  Slew wall0
+                // instead of jumping so the DTS spacing inside the ring stays
+                // smooth; ring timestamps are shifted together.
+                const int64_t skew = now - wall_ms;
+                if (skew > 150 || skew < -150) {
+                    int64_t step = skew > 60 ? 60 : (skew < -60 ? -60 : skew);
+                    wall0_ms_ += step;
+                    wall_ms += step;
+                    for (auto& q : ring_) q.wall_ms += step;
+                    last_wall_ms_ += step;
+                }
                 last_wall_ms_ = std::max(last_wall_ms_, wall_ms);
                 {
                     std::lock_guard<std::mutex> lk(req_mu_);
                     if (req_.active && !req_.done) {
-                        // Post-roll complete? write now.  When the ring holds
-                        // less than the configured pre-roll (cold start /
-                        // recorder restart) the missing seconds are added to
-                        // the post-roll so the clip still has the configured
-                        // duration (pre+post) and the alarm frame is included.
-                        const int64_t total_ms = (pre_ + post_) * 1000LL;
-                        const int64_t have_pre_ms =
-                            ring_.empty()
-                                ? 0
-                                : std::max<int64_t>(0, req_.alarm_ms -
-                                                           ring_.front().wall_ms);
-                        int64_t need_post_ms = post_ * 1000LL;
-                        if (have_pre_ms < total_ms)
-                            need_post_ms =
-                                std::max(need_post_ms, total_ms - have_pre_ms);
-                        if (wall_ms >= req_.alarm_ms + need_post_ms) {
+                        // Wait until the ring has reached the ratio-preserving
+                        // end for the keyframe start (see clip_end_for()).  A
+                        // cold/short ring simply yields a proportionally
+                        // shorter clip around the image instead of shifting
+                        // the image towards the end.
+                        const int64_t want_end = clip_end_for(req_);
+                        if (!ring_.empty() &&
+                            ring_.back().wall_ms >= want_end) {
                             ClipResult res;
-                            write_clip(req_, in, res,
-                                       req_.alarm_ms + need_post_ms);
+                            write_clip(req_, in, res, want_end);
                             req_.done = true;
                             req_.ok = res.ok;
                             req_.error = res.error;

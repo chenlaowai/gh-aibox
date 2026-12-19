@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 128
-updated: 2026-12-17
+iteration: 131
+updated: 2026-12-19
 commit: -
 -->
 
@@ -2338,3 +2338,20 @@ commit: -
   模型清理一次；`update_alarm()` 在 ROI 过滤后、`dets.empty()` 判断前先清理再匹配。匹配只针对仍存活的目标；保持原 keep 语义：
   目标连续（允许不超过 TTL 的短间隔）存在 ≥keep 才确认；confirmed 目标离开 >2s 后重新出现须重新计时。
 - 代价：稀疏检出（间隔超过 confirmed 2s / pending TTL）的重复告警会减少（符合参考语义）；每帧多一遍很小的目标列表清理。
+### ADR-157 告警片段时钟对齐真实时间；关键帧取最近；post 按回溯比例缩放（v1.4.81，2026-12-19）
+
+- 背景：所有告警视频告警前占比远大于告警后（见 KI-074）。根因是包环 DTS→墙钟锚定在 avformat 探测后的首包，
+  把探测缓冲的 2~4s 算成未来时间（环时间超前）；`request_clip` 按环时间等 post，真实提前结束；另外起播键帧取
+  “≤alarm-pre 的最后关键帧”多出一个 GOP，且环内 pre 裕量只有 2s，GOP 大时 fallback 从起点之后起播。
+- 决定：
+  1. 包环时钟实时跟随真实到达时间：`skew=now-wall_ms`，≤60ms/包 slew `wall0_ms_`，同步移动环内 wall 时间戳
+     （不跳变，保 DTS 间距）；取消“按环时间等 alarm+post”的假设，改为等 `clip_end_for()` 计算出的结束点。
+  2. `choose_clip_start()`：取最接近目标 pre 起点（alarm-pre）的关键帧，且距 alarm 锚点 ≥1s；回退顺序为锚点前
+     最后关键帧 → 起点后首个关键帧 → 起点后首包（保证不裁掉告警帧）。
+  3. `clip_end_for()`：`post_actual = pre_actual × post_/pre_`；告警图落在配置的 pre/(pre+post) 位置；环 keep 改为
+     pre+post+6s 以容纳关键帧对齐与加长后的 post；冷启动/短环按可用 pre 等比缩短。
+  4. `AIDETECT_ALARM_BIAS_MS` 允许负数；默认 0；deadline 3×窗口+15s。
+- 代价：流拷贝必须从关键帧起播，总时长不再固定为 videoDuration，随 GOP 在约 ±GOP 范围变化（实测 10s/0.5、
+  4s-GOP 源为 6.8~13.6s）；比例精确优先。若必须同时 10s+精确比例，需要对首 GOP 重编码或用 MP4 编辑列表裁剪
+  （未做）。解码/推理排队残差约 0.3~0.7s（BIAS_MS 可标定）。
+- 取代：ADR-141 的后半段（缺 pre 补 post、片段仍配置时长）；其“夹到环内、从关键帧起播”原则保留。

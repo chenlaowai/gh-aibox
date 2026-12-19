@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 130
-updated: 2026-12-17
+iteration: 131
+updated: 2026-12-19
 commit: -
 -->
 
@@ -127,6 +127,10 @@ env/sdk/
 - 2026-12-18（v1.4.80）：`task.hpp` 新增 `prune_alarm_targets()`（confirmed 2s / pending max(3s,keep+grace+1s)），在
   `update_alarm()` 提前 return 之前及每帧所有非 base 模型上清理过期目标，避免旧 confirmed/pending 目标命中后续检出而绕过
   keep（KI-092）。
+- 2026-12-19（v1.4.81）告警片段取窗：`AlarmRingRecorder` 环时钟每包按真实到达时间 slew（修掉 avformat 探测导致的
+  2~4s 超前）；`choose_clip_start()` 取距 alarm-pre 最近的关键帧；`clip_end_for()` 按 pre:post 配置缩放 post；
+  keep=pre+post+6s。`AIDETECT_ALARM_BIAS_MS` 可正可负（默认 0）。代价：流拷贝必须从关键帧起播，总时长随 GOP 变化，
+  比例优先（KI-074 / ADR-157）。
 ### 当前服务数据流
 
 1. `POST /task/start` → `TaskManager::fetch_config`（后端 `TaskAlgoConfigDetail`，本地可用 `AIDETECT_CONFIG_FILE`）→ 分配 `(group,slot)` → 创建 `Task` 线程。
