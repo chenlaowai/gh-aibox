@@ -1,0 +1,11 @@
+[Unit]
+Description=aibox-api health watchdog (restart a hung HTTP API)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/aibox_api_watchdog.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

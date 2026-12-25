@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 131
-updated: 2026-12-19
+iteration: 132
+updated: 2026-12-25
 commit: -
 -->
 
@@ -623,6 +623,13 @@ commit: -
   但也建议下次重建时加上）。查大日志：`sudo du -sh /data/docker/containers/*/*-json.log | sort -rh | head`。
 - 遗留：以后接真实上报服务器时，任务里的"上报地址"必须填**完整 http(s) URL**，
   且要确认 DNS 可达，否则 worker 会持续重试。
+- 复发（2026-12-25）：25 `aibox-api` 全 HTTP 无响应（容器 up、端口在听、CPU 低、DB 正常；`docker restart` 恢复），
+  同时 40 个任务 `report_address='1'` 再次存在 → worker 持续报 InvalidOperationException，日志 25=**1.1GB/605 万行**、68=409MB，
+  且 12-17 重建容器时 `--log-opt` 丢了（再次证明重建必须带轮转）。处理（25/68）：备份 DB → 清空全部非 http(s)
+  report_address（25 告警 3341 / 68 1062；任务各 40）→ 重建 API 带 `max-size=100m max-file=3` → 新增
+  `tools/aibox_api_watchdog.{sh,service,timer}`（每 60s 探 `/api/User/UserInfo`，3 次失败 `docker restart`，已装两盒）。
+  验证：API 401 探测 3ms、worker 错误 0、日志 4.1K/1.9K、UI 任务管理页正常。告警上报功能对清空地址的任务暂时不生效，
+  需要时请配置完整 URL。详见 PROGRESS 迭代 132 / ADR-158。
 
 ### KI-062 RTSP 走网关后的代价与回退开关
 

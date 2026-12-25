@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 131
-updated: 2026-12-19
+iteration: 132
+updated: 2026-12-25
 commit: -
 -->
 
@@ -131,6 +131,9 @@ env/sdk/
   2~4s 超前）；`choose_clip_start()` 取距 alarm-pre 最近的关键帧；`clip_end_for()` 按 pre:post 配置缩放 post；
   keep=pre+post+6s。`AIDETECT_ALARM_BIAS_MS` 可正可负（默认 0）。代价：流拷贝必须从关键帧起播，总时长随 GOP 变化，
   比例优先（KI-074 / ADR-157）。
+- 2026-12-25（v1.4.81 环境修复）：`aibox-api` 卡死（全 HTTP 无响应）后增加宿主 `tools/aibox_api_watchdog.{sh,service,timer}`，
+  60s 探 `1001/api/User/UserInfo`，3 次失败 `docker restart`；`deploy_aibox_api.sh` 重建必须带
+  `--log-opt max-size=100m --log-opt max-file=3`；清空非法 `report_address`（只接受完整 http(s) URL）。详见 KI-061/ADR-158。
 ### 当前服务数据流
 
 1. `POST /task/start` → `TaskManager::fetch_config`（后端 `TaskAlgoConfigDetail`，本地可用 `AIDETECT_CONFIG_FILE`）→ 分配 `(group,slot)` → 创建 `Task` 线程。

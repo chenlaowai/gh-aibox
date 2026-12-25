@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 131
-updated: 2026-12-19
+iteration: 132
+updated: 2026-12-25
 commit: -
 -->
 
@@ -10,6 +10,15 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-25 任务管理页一直转圈（九十二，aibox-api 卡死，已恢复）**：25 上 nginx/AI 正常，但 `aibox-api` 进程在、端口 1001 在听、
+  CPU/内存/DB 正常，却所有 HTTP（含 `/swagger`、`/health`、/aibox/api/*）0 响应 → `.NET` HTTP 管道卡死；`docker restart` 后恢复。
+  同时发现告警上报 worker 因 40 个任务 `report_address='1'`（非法 URL）持续报错：约 540~600 行/分钟，25 日志 **1.1GB/605 万行**、
+  68 409MB，且 12-17 重建容器时丢了 `--log-opt` 轮转（KI-061 复发）。修复（两盒）：备份 DB → 清空无效 report_address
+  （25 3341/68 1062 条告警 + 各 40 任务）→ 用带 `--log-opt max-size=100m max-file=3` 的 `deploy_aibox_api.sh` 重建 API →
+  新增并启用 `tools/aibox_api_watchdog.{sh,service,timer}`（探 `/api/User/UserInfo`，3 次失败自动 `docker restart`）。
+  验证：API 401 探测 0.003s、worker 错误 0、日志 4.1K/1.9K、25 `Task/GetTaskPage` 200、Playwright 任务管理页正常渲染。
+  注意：40 个任务告警上报地址已清空（原值无法上传），需要上报请配置完整 http(s) URL；备份
+  `/home/linaro/data.db.bak_20261225_aiboxapi`。另补记 12-19 修好 68 `env/sdk` 的 ffmpeg 权限（详见 PROGRESS 迭代 132 / KI-061）。
 - **2026-12-19 告警视频回溯比例修复（九十一，v1.4.81）**：此前所有片段“前多后少”：根因①包环时钟把 DTS 锚定到探测后的
   第一条包，avformat 探测/缓冲的几秒被当成“现在”，环时间比真实墙钟快 2~4s，`request_clip` 等环时间 alarm+post 时
   真实只等了 0~2s，真实窗口整体前移；②片段从“≤alarm-pre 的最后一个关键帧”起播多出一个 GOP，且环只多留 2s pre，
@@ -158,6 +167,15 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-25 任务管理页一直转圈（九十二，aibox-api 卡死，已恢复）**：25 上 nginx/AI 正常，但 `aibox-api` 进程在、端口 1001 在听、
+  CPU/内存/DB 正常，却所有 HTTP（含 `/swagger`、`/health`、/aibox/api/*）0 响应 → `.NET` HTTP 管道卡死；`docker restart` 后恢复。
+  同时发现告警上报 worker 因 40 个任务 `report_address='1'`（非法 URL）持续报错：约 540~600 行/分钟，25 日志 **1.1GB/605 万行**、
+  68 409MB，且 12-17 重建容器时丢了 `--log-opt` 轮转（KI-061 复发）。修复（两盒）：备份 DB → 清空无效 report_address
+  （25 3341/68 1062 条告警 + 各 40 任务）→ 用带 `--log-opt max-size=100m max-file=3` 的 `deploy_aibox_api.sh` 重建 API →
+  新增并启用 `tools/aibox_api_watchdog.{sh,service,timer}`（探 `/api/User/UserInfo`，3 次失败自动 `docker restart`）。
+  验证：API 401 探测 0.003s、worker 错误 0、日志 4.1K/1.9K、25 `Task/GetTaskPage` 200、Playwright 任务管理页正常渲染。
+  注意：40 个任务告警上报地址已清空（原值无法上传），需要上报请配置完整 http(s) URL；备份
+  `/home/linaro/data.db.bak_20261225_aiboxapi`。另补记 12-19 修好 68 `env/sdk` 的 ffmpeg 权限（详见 PROGRESS 迭代 132 / KI-061）。
 - **2026-12-19 告警视频回溯比例修复（九十一，v1.4.81）**：此前所有片段“前多后少”：根因①包环时钟把 DTS 锚定到探测后的
   第一条包，avformat 探测/缓冲的几秒被当成“现在”，环时间比真实墙钟快 2~4s，`request_clip` 等环时间 alarm+post 时
   真实只等了 0~2s，真实窗口整体前移；②片段从“≤alarm-pre 的最后一个关键帧”起播多出一个 GOP，且环只多留 2s pre，

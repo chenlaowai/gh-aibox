@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 131
-updated: 2026-12-19
+iteration: 132
+updated: 2026-12-25
 commit: -
 -->
 
@@ -2355,3 +2355,17 @@ commit: -
   4s-GOP 源为 6.8~13.6s）；比例精确优先。若必须同时 10s+精确比例，需要对首 GOP 重编码或用 MP4 编辑列表裁剪
   （未做）。解码/推理排队残差约 0.3~0.7s（BIAS_MS 可标定）。
 - 取代：ADR-141 的后半段（缺 pre 补 post、片段仍配置时长）；其“夹到环内、从关键帧起播”原则保留。
+### ADR-158 aibox-api 卡死恢复与防复发：清理无效 report_address、API 日志轮转、aibox-api watchdog（2026-12-25）
+
+- 背景：25 任务管理页一直转圈，排查确认 `aibox-api` 进程在、端口 1001 在听、DB 可读写、CPU/磁盘正常，但所有 HTTP
+  （含 /swagger、/health、/aibox/api/*）无响应，`docker restart` 即恢复；未取得 .NET 线程堆栈，死锁触发点未明。
+  同时发现 40 个任务 `report_address='1'`，告警上报 worker 无限重试 3341/1062 条告警（25/68），日志 1.1GB/409MB，
+  且 12-17 重建容器时没有 `--log-opt`（KI-061 复发）。
+- 决定：
+  1. `deploy_aibox_api.sh` 固定带 `--log-opt max-size=100m --log-opt max-file=3`；重建容器不得省略。
+  2. 清空所有非 `http(s)://` 的 `report_address`（任务与告警）；告警上报在配置有效 URL 前不启用。
+  3. 新增 `tools/aibox_api_watchdog.{sh,service,timer}`：60s 探 `127.0.0.1:1001/api/User/UserInfo`，任何 HTTP 码算活；
+     连续 3 次 `000` → `docker restart -t 10 aibox-api`；25/68 都安装。
+- 代价：API 再次 `000` 时最多 3 分钟由 watchdog 自动重启（页面短暂不可用）；清空 report_address 的任务不再尝试上传告警
+  （此前因非法 URL 从未成功）。恢复上报需在任务里填写完整 URL。
+- 关联：KI-061；本次 API 卡死根因未完全定位，watchdog 为兜底。

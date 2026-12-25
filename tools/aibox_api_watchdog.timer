@@ -1,0 +1,11 @@
+[Unit]
+Description=Run aibox-api health watchdog every minute
+
+[Timer]
+OnBootSec=120s
+OnUnitActiveSec=60s
+AccuracySec=10s
+Unit=aibox_api_watchdog.service
+
+[Install]
+WantedBy=timers.target

@@ -1,11 +1,43 @@
 <!-- pm:meta
-iteration: 131
-updated: 2026-12-19
+iteration: 132
+updated: 2026-12-25
 commit: -
 -->
 
 # 迭代台账
 
+### 迭代 132 — 2026-12-25 — 25 任务管理页一直转圈：aibox-api 进程在但 HTTP 全卡死；清理无效 report_address + 日志轮转 + API watchdog（并补记 12-19 68 ffmpeg 权限修复）
+
+- **现象**：25 的 `/bi/task-management` 一直转圈、刷新无效（13:32 用户报障）。排查：nginx `/` 200；AI `/health` 401、`/task/list` 200
+  （21 任务/20 ok 1 connecting）；`aibox-api` 容器 Up 2 天、端口 1001 在听（TCP 能连），但**所有 HTTP 请求 0 响应**：
+  `http://127.0.0.1:1001/health`、`/swagger/index.html`、`/api/User/UserInfo`、经 nginx 的 `/aibox/api/...` **全部 000/超时**；
+  CPU 约 0.01%（采样时一个 core 曾 116%）、内存 439MB、进程 32 线程 sleeping；DB `tb_task`/`tb_alarm` 可读写（ms 级），
+  `BEGIN IMMEDIATE` 成功；磁盘 overlay 30% / data 43%。→ 不是网络/磁盘/DB/OOM；是 `.NET` aibox-api 整个 HTTP 管道卡死。
+- **并发发现（长时风险，KI-061 复发）**：40 个任务 `report_address='1'`（非绝对 URL），25 有 3341 条、68 有 1062 条告警带着该地址；
+  `AlarmReportingWorker` 每轮 10 条、5s 间隔，`HttpClient.PostAsync("1")` 持续 `InvalidOperationException`：
+  日志约 540~600 行/分钟（~2 条告警/s），25 容器日志 **1.1GB / 605 万行**、68 **409MB**，且 **无 log rotation**
+  （现行容器 12-17 由 `deploy_aibox_api.sh` 重建时没带 `--log-opt`，回退了 12-03 的修复）。未取到 .NET 线程堆栈，
+  无法 100% 确认死锁触发点；但无限报错刷日志是明确的运行风险，已处理。
+- **处置**：
+  1. `docker restart aibox-api` 后 HTTP 立刻恢复（`/aibox/api/User/UserInfo` 经 nginx 401，`Task/GetTaskPage` 200，0.03s）。
+  2. 两盒一致处理：停 API → 一致性备份 DB（`/home/linaro/data.db.bak_20261225_aiboxapi`，25=10MB、68=3MB）→
+     清空所有非 http(s) 的 `report_address`（`tb_task` 40/盒；`tb_alarm` 25=3341、68=1062）→ 用带
+     `--log-opt max-size=100m --log-opt max-file=3` 的 `deploy_aibox_api.sh` 重建容器。
+  3. 新增 `tools/aibox_api_watchdog.{sh,service,timer}`：每 60s 探 `http://127.0.0.1:1001/api/User/UserInfo`（任何 HTTP 码算活），
+     连续 3 次 `000` → `docker restart -t 10 aibox-api`；状态 `/var/lib/aibox-api-watchdog`、日志
+     `/var/log/aibox-api-watchdog.log`；25、68 均已安装并 enable --now（`active`，fails=0）。
+- **验证**：25/68 API 探测 401 均 **0.003~0.004s**；worker 错误最近 5m=**0**；25 容器日志 4.1K、68 1.9K；
+  `log={"Type":"json-file","Config":{"max-file":"3","max-size":"100m"}}`；25 `Task/GetTaskPage` 200、
+  `/aibox/api/Task/GetTaskPage` 0.025s；Playwright 打开 `http://10.10.206.25/bi/task-management`：任务列表正常渲染
+  （标题/新增按钮/行数据），API 200（UserInfo 用 mock 注入），无 pageerror/4xx（截图 `.work/ui_taskmgmt25_afterfix.png`）；
+  25 AI 仍 21 运行/20 ok。
+- **副作用/注意**：40 个任务的告警上报地址被清空（原值 "1" 本来永远失败）；若确需平台告警上报，要在任务里填完整
+  http(s) URL 并确认可达；清空前已备份 DB。`deploy_aibox_api.sh` 日志轮转已补回；提醒：新建/重建容器必须带 `--log-opt`（KI-061）。
+- **补记 2026-12-19 68 问题**：68 `env/sdk` 当时 **0 个可执行文件**（`ffmpeg/ffprobe` 664，829 个应 exec 文件），
+  导致 AI `/channel/probe` 全部 `timeout: failed to run command 'ffmpeg': Permission denied`（前端显示成
+  `timeout: failed …` 像超时）、任务网关 `gateway exited before video`。按 25 的 829 个可执行文件清单+3 个 model_tool 补 `+x`
+  （68 现 832 exec、`*/bin/*` 无 x 文件=0），重建 `aidetect:v1.4.81` 后 `/channel/probe` 同网段 RTSP=1920×1080、
+  摄像头=2560×1440、ISC=1280×720、gcloud=1920×1080 全 ok；`测试_1` ok、`测试_2` 源 404（25 亦同）。
 ### 迭代 131 — 2026-12-19 — 告警视频前后时间不按“回溯比例”：包环时钟快了 2~4s + 关键帧对齐让 pre 偏大（v1.4.81）
 
 - **问题**：所有告警视频里告警前内容占比明显大于告警后。典型：
