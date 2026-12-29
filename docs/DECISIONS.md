@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 134
+iteration: 135
 updated: 2026-12-29
 commit: -
 -->
@@ -2389,3 +2389,9 @@ commit: -
   3. 告警入库、告警预览展示逻辑不变：没有上报地址的告警仍写入 `tb_alarm` 并可在告警预览查看。
 - 代价/边界：清空任务地址后历史待上报告警不再上报，且之后重新填写地址只影响后续新告警（旧告警行的地址已清空）；`ServiceUpload` 为空时纯记录告警也不受影响。未改 C++/AI 镜像（仍 v1.4.81）。
 - 关联：ADR-159（告警上报生产协议）；FR-42。
+### ADR-161 RTSP 本地转流 `/live/<设备码>_<流号>` 的 mediaName 取路径设备码（v1.4.84，2026-12-29）
+
+- 背景：测试_1 用本地转流 `rtsp://10.10.206.107:8554/live/11000000021322002057_0`，`tb_channel.code` 是内部测试码 `sdvfsffvs5c4s65c1s6c1`；告警上报第二步 `UploadVideoWarningData` 的 `media.mediaName` 必须是平台 `tb_video_device.code`，旧逻辑回退 channel.code 导致接收端返回 500（视频上传本身已成功并写入 video_id）。
+- 决定：`AlarmReportingWorker.ResolveMediaName` 在 `cameraIndexCode`、`gcloud://<code>` 规则之后、`tb_channel.code` 回退之前，对 RTSP 路径 `/live/<设备码>_<流号>` 且设备码为 ≥16 位纯数字、流号为纯数字时，取路径中的设备码作为 mediaName。测试_1 → `11000000021322002057`，测试_2 → `11000000021322001763`。
+- 代价/边界：该规则只识别本地转流的 `/live/<数字设备码>_<流号>` 形态；其他 RTSP/本地 MP4 仍回退 `tb_channel.code`，平台无对应设备时仍会失败重试。无需修改 channel 数据或接收端。
+- 关联：ADR-159；KI-095；FR-43。

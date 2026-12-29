@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 134
+iteration: 135
 updated: 2026-12-29
 commit: -
 -->
@@ -923,3 +923,10 @@ commit: -
 - 现象：首次以旧 `aibox-api:latest` 为基底 `COPY` 整个 `dotnet publish` 产物后，API 401 探测正常但所有 DB 接口报 `SQLite Error 14: unable to open database file`；`EnsureAlarmReportSchema` 也静默失败。
 - 根因：旧镜像的 `/app/appsettings.json`（1364B，含 `ConnectionStrings.Sqlite=Data Source=./Docs/data.db` 及认证/AES/Storage 等部署定制配置）被仓库 `publish` 里的 142B 精简 appsettings.json 覆盖；`ProgramExtensions` 在环境 json 之后重新加载 appsettings.json，DB 路径变成仓库相对路径 `../../BuildingBlocks/HNKC.AIBox.Entities/Docs/data.db`（容器内不存在）。
 - 修复：重建镜像时从旧镜像 `docker cp` 恢复 `appsettings.json`/`appsettings.Production.json`/`web.config`/`Docs` 再构建；当时 25/68 latest（v4）已用旧配置 + 新程序集重建（25 `31b4e47d6ccb`、68 `511a1961de0f`；2026-12-29 迭代 134 后 latest 为 v5），API 401 0.005~0.043s、无 DB 错误。以后重建必须保留旧镜像配置（见 CONVENTIONS）。
+
+### KI-095（已修复，v1.4.84）测试_1 告警上报 500：RTSP 本地转流 mediaName 误用内部 channel.code
+
+- 现象：68 测试_1 告警 `67ebd5f5...`（2026-12-29 15:09:44，人员聚集）report_status=2，video_id=`ff21cfa2-...` 已有；日志先 `video uploaded successfully`，后 `report failed: 告警上报失败 code=500 desc=.`。
+- 根因：测试_1 通道 `rtsp://10.10.206.107:8554/live/11000000021322002057_0`，tb_channel.code=`sdvfsffvs5c4s65c1s6c1`（内部测试码）；接收端媒体名需 `tb_video_device.code=11000000021322002057`（同时存在 gcloud://11000000021322002057 通道“集团压测18”）。旧 ResolveMediaName 回退 channel.code → 接收端返回 500。
+- 修复：v1.4.84（API v6）对 RTSP `/live/<≥16位纯数字设备码>_<纯数字流号>` 取路径设备码作为 mediaName；测试_2 同理。部署两盒，未改 68 用户配置。
+- 验证：原失败告警重试后 report_status=1（video_id 复用 ff21cfa2...，15:22:00）；15:33:10 新告警 video_id=4feb8adb... 也成功上报（PeopleGather）。

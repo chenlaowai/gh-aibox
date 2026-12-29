@@ -553,6 +553,34 @@ namespace HNKC.AIBox.Services
                 if (!string.IsNullOrWhiteSpace(code)) return code;
             }
 
+            // 本地转流测试源：rtsp://<host>:<port>/live/<设备码>_<流号>
+            // 这类通道的 tb_channel.code 是应用内部测试编码，平台 tb_video_device.code
+            // 实际是路径里的设备码（与 gcloud://<设备码> 的通道编码一致，如 测试_1 → 11000000021322002057）。
+            if (address.StartsWith("rtsp://", StringComparison.OrdinalIgnoreCase) &&
+                Uri.TryCreate(address, UriKind.Absolute, out var rtspUri))
+            {
+                string path = rtspUri.AbsolutePath ?? string.Empty;
+                const string marker = "/live/";
+                int markerIndex = path.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+                if (markerIndex >= 0)
+                {
+                    string tail = path[(markerIndex + marker.Length)..].Trim('/');
+                    int slash = tail.IndexOf('/');
+                    if (slash >= 0) tail = tail[..slash];
+                    int underscore = tail.LastIndexOf('_');
+                    if (underscore > 0)
+                    {
+                        string deviceCode = tail[..underscore];
+                        string streamNo = tail[(underscore + 1)..];
+                        if (deviceCode.Length >= 16 && deviceCode.All(char.IsDigit) &&
+                            streamNo.Length > 0 && streamNo.All(char.IsDigit))
+                        {
+                            return deviceCode;
+                        }
+                    }
+                }
+            }
+
             return string.IsNullOrWhiteSpace(channel?.Code) ? null : channel.Code.Trim();
         }
 

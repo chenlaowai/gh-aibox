@@ -1,10 +1,22 @@
 <!-- pm:meta
-iteration: 134
+iteration: 135
 updated: 2026-12-29
 commit: -
 -->
 
 # 迭代台账
+
+### 迭代 135 — 2026-12-29 — 测试_1 告警上报 500 根因：RTSP 本地转流 mediaName 误用内部 channel.code；按 /live/<设备码>_<流号> 取设备码修复（v1.4.84）
+
+- **现象**：68 上用户设置 ServiceUpload 与 测试_1 上报地址后，最新告警 `67ebd5f5-e55d-427c-a844-5480b6c49ee0`（15:09:44，人员聚集）显示上传失败：`report_status=2`，但 `video_id=ff21cfa2-8158-477c-a6b2-cacf924fccbb` 已写入；日志 `video uploaded successfully`，随后 `report failed: 告警上报失败 code=500 desc=.`。
+- **根因**：视频上传成功，失败在第二步 `UploadVideoWarningData`。测试_1 通道地址是本地转流 `rtsp://10.10.206.107:8554/live/11000000021322002057_0`，`tb_channel.code` 为内部测试码 `sdvfsffvs5c4s65c1s6c1`；平台设备码是路径中的 `11000000021322002057`（68 上同设备码还有 `gcloud://11000000021322002057` 通道“集团压测18”）。旧 `ResolveMediaName` 对 RTSP 回退 channel.code，接收端按 mediaName 查不到设备返回 500。
+- **修复**（`AlarmReportingWorker.ResolveMediaName`）：在 `cameraIndexCode`、`gcloud://` 之后增加 RTSP 本地转流规则：路径含 `/live/<设备码>_<流号>` 且设备码为 ≥16 位纯数字、流号为纯数字时取设备码；其它仍回退 `tb_channel.code`。同时覆盖测试_2（`/live/11000000021322001763_0`）。
+- **部署**：API v6 两盒：`aibox-api:alarmreport6_20261229`（25 `af5bc0913541`、68 `a66b7b772be3`），`latest` 已指向 v6；回滚 tag `aibox-api:pre_testmedia_20261229`（v5，25 `bd476ed12707`/68 `33967bc66ab8`）；未改 AI 镜像（v1.4.81）与 Web。68 用户配置保持不变：ServiceUpload=`...UploadVideo`，测试_1 report_address=`...UploadVideoWarningData`。
+- **验证**：
+  - 部署 v6 后同一告警自动重试成功（约 15:21:49）；随后手动重置为 pending 再次成功：15:22:00 `report_status=1`、video_id 复用 `ff21cfa2...`，日志 `reported successfully. task=测试_1 type=PeopleGather videoId=ff21cfa2...`。
+  - 修复后新告警也正常：15:33:10 告警 `9944cffb-e868-4ebc-843c-bedc619dc687` 日志 `video uploaded successfully videoId=4feb8adb-e6e1-4ed2-9c3a-c392cce2a0f0` → `reported successfully ... type=PeopleGather`，`report_status=1`。
+  - 两盒 API 401 探测约 0.0025s，无 worker/DB 错误。
+- **注意**：同一旧告警在“自动重试成功 + 手动重置再次成功”下可能被接收端按 5 分钟同设备+同类型合并事件；测试_1/测试_2 后续新告警会按新规则成功上报。68 真值地址仍处于启用状态（用户设置，未清理）。
 
 ### 迭代 134 — 2026-12-29 — 任务上报地址改为选填：留空只记录告警不上报；清空任务地址后旧待上报告警不再外发
 
