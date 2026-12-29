@@ -1,10 +1,23 @@
 <!-- pm:meta
-iteration: 135
+iteration: 136
 updated: 2026-12-29
 commit: -
 -->
 
 # 迭代台账
+
+### 迭代 136 — 2026-12-29 — 通道“监控编码”改为生产同逻辑“相机编号”（tb_channel.code=MediaName/设备码），前端 UI、后端数据与上报 worker 同步（v1.4.85）
+
+- **需求/分析**：接收端要求 `media.mediaName` 等于 `tb_video_device.code`；生产盒子 UI“相机编号”绑定 `MediaName`。我方原 UI“监控编码”= `tb_channel.code` 为内部编号（如 25K `e14c65w1c6we5c1xwe6cweec`、测试_1 `sdvfsffvs5c4s65c1s6c1`），与生产相机编号（25K `f72a1af7a1b843bda1435f7f5611e80f`、测试_1 `11000000021322002057`）不同；旧 worker 只能按地址推导设备码。用户要求把通道“监控编码”统一为生产逻辑的相机编号，并同步 UI/数据/上报逻辑。
+- **数据迁移**：新增 `tools/migrate_channel_camera_numbers.py`（默认 dry-run，`--apply` 写库）：ISC 取 `cameraIndexCode`、`gcloud://<code>` 取 code、RTSP `/live/<≥16位纯数字设备码>_<纯数字流号>` 取设备码，其它保留原 code。备份 `data.db.bak_cameranumber_20261229_25/68` 后两盒各迁移 84 个通道中 29 个（保留 55；其中 25 个无平台码的 RTSP/本地 MP4 保留原 code），再次 dry-run `changes=0`，无空 code。迁移后 3 组“一机多通道”共享相机编号：`f89293207bb348ea9a1af4cc5f82d3bb`（四公司-三亚项目-钢筋加工区 / 测试视频_3）、`11000000021322002057`（测试视频_1 / 集团压测18）、`11000000021322001763`（测试视频_2 / 集团压测04）；DB 无唯一索引。
+- **代码**：`AlarmReportingWorker.ResolveMediaName` 直接返回 `channel.Code.Trim()`（相机编号），不再按地址推导；相机编号为空时失败文案为“通道相机编号为空，无法确定 Media.MediaName”。`ChannelController` 移除 `Code` 唯一性校验（保留通道名称唯一校验），允许一机多通道共享相机编号。`Tb_Channel` 与 Channel/Alarm DTO 注释、必填文案改为“相机编号”；Web 通道管理列表列标题、新增/编辑抽屉 label/placeholder/校验文案改“相机编号”，typings 注释同步。AI C++ 不使用 `tb_channel.code`，镜像无需重建（仍 v1.4.81）。
+- **部署**：API v7 两盒：`aibox-api:alarmreport7_20261229`（25 `d1eb158f8f88`、68 `a495a8b04cdd`），`latest` 已指向 v7；回滚 tag `aibox-api:pre_cameranumber_20261229`（v6，25 `af5bc0913541`/68 `a66b7b772be3`）。Web 构建并部署两盒（dist 备份 `dist.bak_iter99_20261229_182035`(25)/`182036`(68)）。
+- **验证**：
+  - 两盒 Playwright：通道管理表头 `通道名称/相机编号/视频地址/通道状态/操作`；新增抽屉有“相机编号”label、placeholder `请输入相机编号`；无“监控编码”；无 pageerror/4xx。截图 `docs/assets/alarmreport_camera_number_{list,modal}_{25,68}_20261229.png`。
+  - 两盒 DB：`empty codes 0`、3 组重复如预期；25K=`f72a1af7a1b843bda1435f7f5611e80f`，14K=`1aae7f6a656c40618042f51d1c26dac9`，测试_1=`11000000021322002057`；迁移脚本 dry-run `channels=84 changes=0 kept=84`。
+  - 25 mock（临时将 ServiceUpload 与 25K task report_address 指向 `10.10.206.25:18080`，delay=5）：两条 25K 告警（Smoking 无视频、PeopleGather 有视频）视频上传成功 `videoId=MOCK-VIDEO-56A917B4FB32`、告警上报成功 `report_status=1`；mock 捕获告警报文 `Media.MediaName=f72a1af7a1b843bda1435f7f5611e80f`（=25K 相机编号）、`MediaDesc=交建公司-淮河航道提升项目-25K`、`VideoFile=MOCK-VIDEO-56A917B4FB32`（有视频）/空（无视频）、`ImageDataLabeled` 长度 144396/138616；视频上传 multipart 字段齐全。验证后已清理 25 mock 配置（ServiceUpload 置空、delay=120、任务/告警地址清空、两条测试告警恢复 pending）并停掉 18080 监听；API 401 正常。
+  - 68 用户配置未动：`ServiceUpload=http://111.228.37.81/scps-project-worker/api/AiBox/UploadVideo`，测试_1 `report_address=...UploadVideoWarningData`；测试_1 历史有地址告警均 `report_status=1`（最近 17:35:31）。v7 部署后暂无新的 测试_1 告警（同日其他任务为空地址，按设计不上报）；相同镜像逻辑由 25 mock 验证覆盖。
+- **源码同步**：两盒 `/data/CT/project/ai/gh-aibox-src` 以变更文件包同步至 v1.4.85 提交（changed-files tar；MD5 校验通过）。源码同步不影响运行容器。
 
 ### 迭代 135 — 2026-12-29 — 测试_1 告警上报 500 根因：RTSP 本地转流 mediaName 误用内部 channel.code；按 /live/<设备码>_<流号> 取设备码修复（v1.4.84）
 

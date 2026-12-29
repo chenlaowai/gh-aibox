@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 using HNKC.AIBox.Enums;
 using HNKC.AIBox.Models.Attributes;
 
@@ -26,9 +26,9 @@ public class UpdateChannelRequest
     public string Address { get; set; }
 
     /// <summary>
-    /// 监控编码
+    /// 相机编号（对应生产盒子 MediaName / 接收端 tb_video_device.code）
     /// </summary>
-    [Required(ErrorMessage = "监控编码 是必填项")]
+    [Required(ErrorMessage = "相机编号 是必填项")]
     [Trim]
     public string Code { get; set; }
 

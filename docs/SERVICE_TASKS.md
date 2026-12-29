@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 133
+iteration: 136
 updated: 2026-12-29
 commit: -
 -->
@@ -144,7 +144,7 @@ commit: -
 | T-09 | 已完成 | 反光衣 `/255` + Damo 0-255 两套后处理；NMS/ROI 对齐 |
 | T-10 | 部分 | `detect_section/threshold/cooldown` 生效；误报/漏报未系统测试 |
 | T-11 | 已完成 | 告警图 + RTSP 5+5 视频；mpeg4 不支持 |
-| T-12 | 部分 | AI→.NET POST 已通；2026-12-29 新增 .NET→平台的 `AlarmReportingWorker` 生产协议（`ServiceUpload` 视频 → `report_address` 告警 JSON；失败重试；`video_id` 复用），25/68 真值验证并清空 |
+| T-12 | 部分 | AI→.NET POST 已通；2026-12-29 新增 .NET→平台的 `AlarmReportingWorker` 生产协议（`ServiceUpload` 视频 → `report_address` 告警 JSON；失败重试；`video_id` 复用），25/68 真值验证并清空；迭代 136 起通道 `tb_channel.code` 改为相机编号，`MediaName` 直接取 `channel.Code`（不再按地址推导） |
 | T-13 | 部分 | 10fps 可配；36 路压测用 2fps；无慢客户端压测 |
 | T-14 | 已完成 | 4 组×9 槽位；36 路下 4 路合流均输出 |
 | T-15 | 已完成 | 字段一致；异常值钳 0 |

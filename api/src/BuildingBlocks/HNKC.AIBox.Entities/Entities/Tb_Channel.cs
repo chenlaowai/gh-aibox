@@ -1,4 +1,4 @@
-﻿using HNKC.AIBox.Enums;
+using HNKC.AIBox.Enums;
 using SqlSugar;
 
 namespace HNKC.AIBox.Entities;
@@ -22,7 +22,7 @@ public class Tb_Channel : BaseEntity
     public string Address { get; set; }
 
     /// <summary>
-    /// 监控编码
+    /// 相机编号（对应生产盒子 MediaName / 接收端 tb_video_device.code）
     /// </summary>
     [SugarColumn(ColumnName = "code")]
     public string Code { get; set; }

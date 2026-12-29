@@ -1,4 +1,4 @@
-﻿using HNKC.AIBox.Enums;
+using HNKC.AIBox.Enums;
 
 namespace HNKC.AIBox.Models.Dtos.Alarm;
 
@@ -15,7 +15,7 @@ public class QueryAlarmPageResult
     public string TaskCode { get; set; }
 
     /// <summary>
-    /// 通道监控编码(从Tb_Channel获取)
+    /// 通道相机编号(从Tb_Channel获取)
     /// </summary>
     public string ChannelCode { get; set; }
 

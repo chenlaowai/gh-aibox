@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 135
+iteration: 136
 updated: 2026-12-29
 commit: -
 -->
@@ -2395,3 +2395,14 @@ commit: -
 - 决定：`AlarmReportingWorker.ResolveMediaName` 在 `cameraIndexCode`、`gcloud://<code>` 规则之后、`tb_channel.code` 回退之前，对 RTSP 路径 `/live/<设备码>_<流号>` 且设备码为 ≥16 位纯数字、流号为纯数字时，取路径中的设备码作为 mediaName。测试_1 → `11000000021322002057`，测试_2 → `11000000021322001763`。
 - 代价/边界：该规则只识别本地转流的 `/live/<数字设备码>_<流号>` 形态；其他 RTSP/本地 MP4 仍回退 `tb_channel.code`，平台无对应设备时仍会失败重试。无需修改 channel 数据或接收端。
 - 关联：ADR-159；KI-095；FR-43。
+
+### ADR-162 通道“监控编码”统一为生产语义“相机编号”：tb_channel.code = MediaName = 平台设备码；worker 直接取 channel.Code（v1.4.85，2026-12-29）
+
+- 背景：生产盒子 UI“相机编号”（cameraNumber）绑定通道 `MediaName`，告警上报 `Media.MediaName` 必须等于接收端 `tb_video_device.code`。我方 UI“监控编码”实际是 `tb_channel.code`（内部编号，如 25K `e14c65w1c6we5c1xwe6cweec`、测试_1 `sdvfsffvs5c4s65c1s6c1`），与生产相机编号（25K `f72a1af7a1b843bda1435f7f5611e80f`、测试_1 `11000000021322002057`）不一致；原 worker 只能按地址推导设备码，曾出现 500。
+- 决定：
+  1. `tb_channel.code` 语义改为“相机编号”（等同生产 `MediaName` / 接收端 `tb_video_device.code`）。两盒所有通道按生产逻辑迁移：ISC `cameraIndexCode`、`gcloud://<code>`、RTSP `/live/<≥16位纯数字设备码>_<纯数字流号>` 取设备码，其它（无平台码的 RTSP/本地 MP4）保留原 code；迁移工具 `tools/migrate_channel_camera_numbers.py`（默认 dry-run，`--apply` 才写库）。
+  2. `AlarmReportingWorker.ResolveMediaName` 直接返回 `channel.Code`（trim），删除地址推导逻辑；`Media.MediaName` 与通道相机编号严格一致。相机编号为空则上报失败并提示“通道相机编号为空，无法确定 Media.MediaName”。
+  3. 前端通道管理：列表列标题、新增/编辑表单 label/placeholder/校验与类型注释统一为“相机编号”；通道编辑时仍不可修改 code（与生产一致）。
+  4. 允许“一机多通道”共享同一相机编号：移除 `ChannelController` 对 `Code` 的唯一性校验（保留通道名称唯一），不新增 DB 唯一索引。迁移后 3 组重复属预期。
+- 代价/边界：25 个无平台设备码的 RTSP/本地 MP4 通道保留原内部编号，上报时 `MediaName` 等于原 code；若接收端无对应设备仍可能失败，需后续人工补平台码。新建/编辑通道必须填相机编号。历史 ADR-159/161 的地址推导规则仅作历史记录，不再在运行时使用。迁移前备份 `data.db.bak_cameranumber_20261229_25/68`。
+- 关联：ADR-159、ADR-160、ADR-161；FR-44；KI-096；CONVENTIONS。

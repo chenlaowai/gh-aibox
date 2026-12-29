@@ -40,7 +40,7 @@ declare namespace API {
     protocolType: ProtocolTypeEnum;
     /** 视频地址 */
     address: string;
-    /** 监控编码 */
+    /** 相机编号 */
     code: string;
     /** 通道名称 */
     name: string;
@@ -337,7 +337,7 @@ declare namespace API {
     protocolType?: ProtocolTypeEnum;
     /** 视频地址 */
     address?: string;
-    /** 监控编码 */
+    /** 相机编号 */
     code?: string;
     /** 通道名称 */
     name?: string;
@@ -377,7 +377,7 @@ declare namespace API {
     channelStatus?: ChannelStatusEnum;
     /** 视频地址 */
     address?: string;
-    /** 监控编码 */
+    /** 相机编号 */
     code?: string;
     /** 通道名称 */
     name?: string;
@@ -589,7 +589,7 @@ declare namespace API {
     id?: string;
     /** 任务名称(从Tb_Task获取) */
     taskCode?: string;
-    /** 通道监控编码(从Tb_Channel获取) */
+    /** 通道相机编号(从Tb_Channel获取) */
     channelCode?: string;
     /** 通道名称 */
     channelName?: string;
@@ -732,7 +732,7 @@ declare namespace API {
     protocolType: ProtocolTypeEnum;
     /** 视频地址 */
     address: string;
-    /** 监控编码 */
+    /** 相机编号 */
     code: string;
     /** 通道名称 */
     name: string;

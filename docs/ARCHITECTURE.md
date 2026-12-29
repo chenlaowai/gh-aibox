@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 135
+iteration: 136
 updated: 2026-12-29
 commit: -
 -->
@@ -280,3 +280,4 @@ env/sdk/
 - 2026-11-02（迭代 2）：新增 `docs/INTERFACES.md`、`SERVICE_TASKS.md`、`SOLUTION.md`；补充 FP16 新权重元数据与 WS 端口待确认项。
 - 2026-11-02（迭代 1）：建立 `env/` 自包含 SDK 与 `tests/yolov11_official_demo/` 验证工程；项目记忆目录定为 `docs/`。
 - 2026-12-29（迭代 133）：.NET 告警上报生产化：`AlarmReportingWorker` 先 `ServiceUpload` 上传视频（multipart → `VideoId`），再向任务 `report_address` POST 生产格式 JSON（`ImageDataLabeled` 标注图 Base64、`VideoFile=videoId`、`Media.MediaName`、类型码/时间戳等），成功条件 HTTP 200 + `Result.Code==0`，失败按重试间隔重试；`tb_alarm.video_id` 持久化并复用；`EnsureAlarmReportSchema` 启动时幂等加列/插入 `ServiceUpload` 参数；参数配置页新增字符串参数编辑、任务上报地址 URL 校验；API 镜像重建必须以旧 `aibox-api:latest` 为基底覆盖发布产物并保留旧镜像的 `appsettings*.json`/`web.config`/`Docs`（部署定制配置，不可被 publish 的 appsettings 覆盖）；本次 AI C++ 无改动，镜像仍 v1.4.81。 2026-12-29 迭代 134 补充：任务 report_address 选填，留空只记录告警不上报；任务地址为空时 worker 跳过并清空告警行旧地址。 2026-12-29 迭代 135 补充：本地转流 RTSP /live/<设备码>_<流号> 的 mediaName 取路径设备码（测试_1/测试_2），见 ADR-161/KI-095。
+- 2026-12-29（迭代 136，v1.4.85）：通道 `tb_channel.code` 统一为生产语义“相机编号”（`Media.MediaName`/接收端 `tb_video_device.code`）；`AlarmReportingWorker.ResolveMediaName` 直接取 `channel.Code`，不再按地址推导；通道管理前端标签“相机编号”；两盒各 84 通道中 29 个迁移为平台设备码（3 组同机多通道共享），`ChannelController` 取消 Code 唯一校验。

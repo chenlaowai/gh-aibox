@@ -183,7 +183,7 @@ namespace HNKC.AIBox.Services
 
                         if (string.IsNullOrWhiteSpace(mediaName))
                         {
-                            failureReason = "无法解析媒体通道名(Media.MediaName)";
+                            failureReason = "通道相机编号为空，无法确定 Media.MediaName";
                         }
                         else if (string.IsNullOrWhiteSpace(aiType))
                         {
@@ -518,69 +518,11 @@ namespace HNKC.AIBox.Services
         }
 
         /// <summary>
-        /// 生产盒子 MediaName 对应 ISC/gcloud 平台设备编码（接收端要求等于 tb_video_device.code）：
-        /// - isc://...?cameraIndexCode=xxx → xxx（生产例子 MediaName 即 cameraIndexCode）
-        /// - gcloud://xxx → xxx
-        /// - 其他（rtsp 等）回退通道编码 tb_channel.code
+        /// 通道“相机编号”（tb_channel.code，与生产盒子相机编号/MediaName 同义，接收端要求等于
+        /// tb_video_device.code）。2026-12-29 起数据库已按平台设备码迁移；上报直接使用该字段。
         /// </summary>
         private static string ResolveMediaName(Tb_Channel channel)
         {
-            string address = channel?.Address ?? string.Empty;
-
-            int q = address.IndexOf('?');
-            if (q >= 0)
-            {
-                string query = address[(q + 1)..];
-                int hash = query.IndexOf('#');
-                if (hash >= 0) query = query[..hash];
-                foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    int eq = pair.IndexOf('=');
-                    if (eq <= 0) continue;
-                    string key = Uri.UnescapeDataString(pair[..eq]);
-                    if (!string.Equals(key, "cameraIndexCode", StringComparison.OrdinalIgnoreCase)) continue;
-                    string value = Uri.UnescapeDataString(pair[(eq + 1)..]);
-                    if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
-                }
-            }
-
-            if (address.StartsWith("gcloud://", StringComparison.OrdinalIgnoreCase))
-            {
-                string code = address["gcloud://".Length..];
-                int end = code.IndexOfAny(new[] { '/', '?', '#' });
-                if (end >= 0) code = code[..end];
-                code = Uri.UnescapeDataString(code.Trim());
-                if (!string.IsNullOrWhiteSpace(code)) return code;
-            }
-
-            // 本地转流测试源：rtsp://<host>:<port>/live/<设备码>_<流号>
-            // 这类通道的 tb_channel.code 是应用内部测试编码，平台 tb_video_device.code
-            // 实际是路径里的设备码（与 gcloud://<设备码> 的通道编码一致，如 测试_1 → 11000000021322002057）。
-            if (address.StartsWith("rtsp://", StringComparison.OrdinalIgnoreCase) &&
-                Uri.TryCreate(address, UriKind.Absolute, out var rtspUri))
-            {
-                string path = rtspUri.AbsolutePath ?? string.Empty;
-                const string marker = "/live/";
-                int markerIndex = path.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
-                if (markerIndex >= 0)
-                {
-                    string tail = path[(markerIndex + marker.Length)..].Trim('/');
-                    int slash = tail.IndexOf('/');
-                    if (slash >= 0) tail = tail[..slash];
-                    int underscore = tail.LastIndexOf('_');
-                    if (underscore > 0)
-                    {
-                        string deviceCode = tail[..underscore];
-                        string streamNo = tail[(underscore + 1)..];
-                        if (deviceCode.Length >= 16 && deviceCode.All(char.IsDigit) &&
-                            streamNo.Length > 0 && streamNo.All(char.IsDigit))
-                        {
-                            return deviceCode;
-                        }
-                    }
-                }
-            }
-
             return string.IsNullOrWhiteSpace(channel?.Code) ? null : channel.Code.Trim();
         }
 

@@ -1,4 +1,4 @@
-﻿using HNKC.AIBox.Enums;
+using HNKC.AIBox.Enums;
 
 namespace HNKC.AIBox.Models;
 
@@ -20,7 +20,7 @@ public class GetChannelPageResult
     public string Address { get; set; }
 
     /// <summary>
-    /// 监控编码
+    /// 相机编号
     /// </summary>
     public string Code { get; set; }
 

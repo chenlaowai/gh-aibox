@@ -53,8 +53,8 @@ const rules = computed(() => ({
     { message: '名称不超过20个字符', trigger: ['input', 'blur'], max: 20 },
   ],
   code: [
-    { required: true, message: '请输入监控编码' },
-    { message: '编码不超过50个字符', trigger: ['input', 'blur'], max: 50 },
+    { required: true, message: '请输入相机编号' },
+    { message: '相机编号不超过50个字符', trigger: ['input', 'blur'], max: 50 },
   ],
   remark: [
     { required: true, message: '请输入监控描述' },
@@ -261,11 +261,11 @@ watch(
               placeholder="请输入通道名称"
             />
           </n-form-item-grid-item>
-          <n-form-item-grid-item label="监控编码" path="code">
+          <n-form-item-grid-item label="相机编号" path="code">
             <n-input
               v-model:value="formModel.code"
               v-trim
-              placeholder="请输入监控编码"
+              placeholder="请输入相机编号"
               :disabled="!!formModel.id"
             />
           </n-form-item-grid-item>

@@ -1,4 +1,4 @@
-﻿using HNKC.AIBox.Entities;
+using HNKC.AIBox.Entities;
 using HNKC.AIBox.Enums;
 using HNKC.AIBox.Exceptions;
 using HNKC.AIBox.Models;
@@ -94,12 +94,6 @@ public class ChannelController(ISqlSugarClient sqlSugarClient) : ControllerBase
             AccountKey = request.AccountKey,
         };
 
-        var exists = await sqlSugarClient.Queryable<Tb_Channel>()
-            .AnyAsync(r => r.Code == request.Code && !r.IsDelete);
-        if (exists)
-        {
-            throw new ResultMessageException("监控编码已存在");
-        }
         if (await sqlSugarClient.Queryable<Tb_Channel>()
             .AnyAsync(r => r.Name == request.Name && !r.IsDelete))
         {
@@ -124,18 +118,6 @@ public class ChannelController(ISqlSugarClient sqlSugarClient) : ControllerBase
             throw new ResultMessageException("通道不存在");
         }
 
-        //编码重复校验（排除自身）
-        if (data.Code != request.Code)
-        {
-            var exists = await sqlSugarClient.Queryable<Tb_Channel>()
-                .AnyAsync(r => r.Code == request.Code &&
-                               !r.IsDelete &&
-                               r.Id != request.Id);
-            if (exists)
-            {
-                throw new ResultMessageException("监控编码已存在");
-            }
-        }
         //名称重复校验（排除自身）
         if (data.Name != request.Name)
         {
