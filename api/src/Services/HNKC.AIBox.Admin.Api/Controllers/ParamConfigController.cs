@@ -1,4 +1,5 @@
 using HNKC.AIBox.Entities;
+using HNKC.AIBox.Enums;
 using HNKC.AIBox.Exceptions;
 using HNKC.AIBox.Models;
 using HNKC.AIBox.SqlSugars.Extensions;
@@ -75,7 +76,23 @@ public class ParamConfigController(ISqlSugarClient sqlSugarClient) : ControllerB
         {
             throw new ResultMessageException("参数配置不存在");
         }
-        data.ParamValue = request.ParamValue;
+        var paramValue = request.ParamValue;
+        if (data.Code == SysConfCode.ServiceUpload)
+        {
+            paramValue = (paramValue ?? string.Empty).Trim();
+            if (paramValue.Length > 0 &&
+                (!Uri.TryCreate(paramValue, UriKind.Absolute, out var uri) ||
+                 (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+                 string.IsNullOrWhiteSpace(uri.Host)))
+            {
+                throw new ResultMessageException("文件服务器 HTTP 地址格式不正确，请输入以 http:// 或 https:// 开头的地址");
+            }
+        }
+        else if (string.IsNullOrWhiteSpace(paramValue))
+        {
+            throw new ResultMessageException("参数值 是必填项");
+        }
+        data.ParamValue = paramValue;
         await sqlSugarClient.Updateable(data).ExecuteCommandAsync();
 
         return Ok();

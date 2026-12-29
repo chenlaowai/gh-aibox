@@ -1,7 +1,11 @@
 <script setup lang="tsx">
 import { onMounted, ref } from 'vue'
+import { NButton, NInput } from 'naive-ui'
 import { useLoading, usePagination, useResponsiveHeight } from '@/hooks'
 import NumberAdjuster from '@/components/common/NumberAdjuster.vue'
+
+// 字符串类型的系统参数（URL 等），不需要数字调整器
+const STRING_PARAM_CODES = new Set(['ServiceUpload'])
 
 const { height: containerHeight } = useResponsiveHeight(124)
 const { loading, startLoading, endLoading } = useLoading(true)
@@ -18,7 +22,11 @@ async function getList() {
     })
     if (error || !r1.isSuccess)
       return
-    paramData.value = r1.data.list.map(item => ({ ...item, paramValue: Number(item.paramValue), editing: false })) || []
+    paramData.value = r1.data.list.map(item => ({
+      ...item,
+      paramValue: STRING_PARAM_CODES.has(item.code) ? (item.paramValue || '') : Number(item.paramValue),
+      editing: false,
+    })) || []
     pagination.itemCount = r1.data.totalCount
   }
   catch (error) {
@@ -29,8 +37,8 @@ async function getList() {
   }
 }
 
-// 处理数值更新
-function handleValueUpdate(row: any, value: number) {
+// 处理值更新
+function handleValueUpdate(row: any, value: number | string) {
   row.paramValue = value
 }
 
@@ -40,12 +48,17 @@ function handleEditingUpdate(row: any, editing: boolean) {
 }
 
 // 处理保存
-async function handleSave(row: any, value: number) {
+async function handleSave(row: any, value: number | string) {
+  let paramValue = String(value ?? '').trim()
+  if (row.code === 'ServiceUpload' && paramValue !== '' && !/^https?:\/\/[^\s]+$/i.test(paramValue)) {
+    window.$message.warning('请输入以 http:// 或 https:// 开头的有效地址')
+    return
+  }
   try {
     startLoading()
     const [error, res]: any = await utils.tryit(api.paramConfig.postParamConfigUpdateParamConfig)({
       id: row.id,
-      paramValue: value.toString(),
+      paramValue,
     })
     if (error || !res.isSuccess)
       throw error
@@ -68,19 +81,41 @@ const columns = [
     title: '参数值',
     key: 'paramValue',
     width: '18em',
-    render: (row: any) => (
-      <NumberAdjuster
-        value={row.paramValue}
-        editing={row.editing}
-        min={0}
-        max={1000}
-        step={0.1}
-        precision={1}
-        onUpdate:value={(value: number) => handleValueUpdate(row, value)}
-        onUpdate:editing={(editing: boolean) => handleEditingUpdate(row, editing)}
-        onSave={(value: number) => handleSave(row, value)}
-      />
-    ),
+    render: (row: any) => {
+      if (STRING_PARAM_CODES.has(row.code)) {
+        return (
+          <div class="flex items-center gap-2">
+            <NInput
+              value={row.paramValue}
+              placeholder="请输入文件服务器 HTTP 地址"
+              clearable
+              size="small"
+              onUpdate:value={(value: string) => handleValueUpdate(row, value)}
+            />
+            <NButton
+              type="primary"
+              size="small"
+              onClick={() => handleSave(row, row.paramValue)}
+            >
+              保存
+            </NButton>
+          </div>
+        )
+      }
+      return (
+        <NumberAdjuster
+          value={row.paramValue}
+          editing={row.editing}
+          min={0}
+          max={1000}
+          step={0.1}
+          precision={1}
+          onUpdate:value={(value: number) => handleValueUpdate(row, value)}
+          onUpdate:editing={(editing: boolean) => handleEditingUpdate(row, editing)}
+          onSave={(value: number) => handleSave(row, value)}
+        />
+      )
+    },
   },
   { title: '描述', key: 'remark' },
 ]

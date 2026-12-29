@@ -7,6 +7,8 @@ builder.AddProgramExtensions();
 
 var app = builder.Build();
 
+app.EnsureAlarmReportSchema();
+
 
 app.UseSwagger();
 app.UseSwaggerUI();

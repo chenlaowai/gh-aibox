@@ -28,5 +28,10 @@ namespace HNKC.AIBox.Enums
         /// 告警上传失败后，多少秒进行重新上传
         /// </summary>
         public const string AlarmReportRetryIntervalSeconds = "AlarmReportRetryIntervalSeconds";
+
+        /// <summary>
+        /// 文件服务器HTTP地址，告警视频上传使用（生产参数名：ServiceUpload）
+        /// </summary>
+        public const string ServiceUpload = "ServiceUpload";
     }
 }

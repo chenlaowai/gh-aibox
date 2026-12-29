@@ -1,10 +1,34 @@
 <!-- pm:meta
-iteration: 132
-updated: 2026-12-25
+iteration: 133
+updated: 2026-12-29
 commit: -
 -->
 
 # 迭代台账
+
+### 迭代 133 — 2026-12-29 — 生产兼容告警上报（全局 ServiceUpload 视频上传 + 任务上报地址生产 JSON）+ rea 7.2.0 + 参数页字符串编辑；25/68 真值验证后清空
+
+- **rea 更新**：`.toolchains/rea` 的 `rea-agents` 从 6.8.0 升到 npm 最新 **7.2.0**（`node .../rea.mjs --version` 输出 7.2.0；npm cache 保留在工作区）。7.2.0 在 Windows 仍无可用 Ghidra provider（`GHIDRA_INSTALL_DIR` 未设）；生产反编译继续用工作区内 Ghidra 12.1.4 headless，对只读副本 `.work/libEdgeSystem_prod.so` 操作，未连接/改动生产。
+- **生产反编译结论**（`AlarmUploader::onHandle/append`、`UploadJob::run`、`DefaultReporter::ReportAlarm`、`AlarmBean::toJson/toMap`、`HttpPostFormData`、`HttpPostJsonData`）：
+  - `UploadJob::run` 先按告警取视频文件；视频存在且录制开启时先上传视频，multipart 字段 `TaskSession/BoardId/BoardIp/GBTaskChnId/SipBTaskChnId/UniqueId/GBDeviceId` + 文件；响应必须能解析 JSON 且 `VideoId` 非空，否则失败（“响应解析失败”/“未设置 VideoId”）。视频成功后才会向任务上报地址上报 JSON。
+  - `DefaultReporter::ReportAlarm` POST JSON 到任务上报地址；`AlarmBean::toJson` 字段与生产告警 raw 一致；上报前把本地标注图/原图转 Base64 加入 `ImageDataLabeled`/`ImageData`（音频可选 `AudioData`）。成功条件为 HTTP 200 且响应 JSON 的 `Result.Code == 0`（文档约定：非 JSON 的 HTTP 200 也算成功）。
+  - 接收端接口文档要求 `media.mediaName=设备码(tb_video_device.code)`、`result.type=ai_type`、`videoFile=UploadVideo 返回的 videoId`、`imageDataLabeled=标注图 JPEG Base64`、`localLabeledPath` 唯一且带 .jpg 后缀。生产已见类型码：NoHelmet/NoVest/Smoking/Calling/Playing/PeopleGather/BoatNoLifeJacket/NoSuit。
+- **实现（.NET API）**：
+  - `AlarmReportingWorker` 重写：每轮按 `AlarmReportDelaySeconds`/`AlarmReportRetryIntervalSeconds` 取最多 10 条；先 `POST ServiceUpload` 上传视频（multipart）解析 `Result.Code`+`VideoId`，再向 `alarm.report_address` POST 生产格式 JSON（`ImageDataLabeled` 标注图 Base64、`VideoFile=videoId`、`Media.MediaName`、`Summary/Result.Type/Result.Description`、`Time/TimeStamp/UniqueId` 等）；HTTP 200 + code 0 判成功；失败写回 `report_status=Failed`、`modified=now` 等重试；日志带 AlarmId/VideoId；非法 URL 直接标记失败，不再反复 POST。
+  - `tb_alarm` 新增 `video_id`（Entity + 启动 `EnsureAlarmReportSchema` 幂等加列、并幂等插入 `ServiceUpload` 参数行）；视频上传成功后持久化 VideoId，告警上报失败重试时复用，避免重复上传视频。
+  - 全局参数 `ServiceUpload`（默认空）；参数配置页支持字符串参数编辑（n-input + 保存）；任务配置上报地址增加 http(s) URL 校验；`UpdateParamConfigRequest` 去掉 `[Required]`，Controller 对 `ServiceUpload` 允许空并校验 http(s)，其它参数保留必填。
+  - 媒体名解析：ISC 地址取 `cameraIndexCode`、`gcloud://<code>` 取 code、其它回退 `tb_channel.code`；告警类型按中文类别关键字映射生产码（“抽烟/打电话”组合按 Smoking）。
+  - 无视频标记：当前 DB 中 25/68 分别有 449/106 条 `video_path='no-video.mp4'`（AI 对无法录制视频的告警写入的不存在文件标记）；worker 已识别该标记并按“无视频”处理（跳过 `ServiceUpload`，`VideoFile` 为空），避免被当成缺失视频而无限重试。
+- **部署**：
+  - 两盒先备份 DB：`/home/linaro/data.db.bak_alarmreport_20261229_{25,68}`；迁移加 `video_id`、插入 `ServiceUpload`、清空非法 report_address（25 task 2/alarm 31；68 task 2/alarm 30），integrity_check=ok。
+  - API 在 25 用 `mcr.microsoft.com/dotnet/sdk:8.0` 容器 `dotnet publish`（私有 NuGet `rep.ccgdc.com` 可达），镜像以旧 `aibox-api:latest` 为基底只覆盖发布产物，并保留旧镜像的部署定制 `appsettings.json`/`appsettings.Production.json`/`web.config`/`Docs`。旧镜像保留 tag `aibox-api:pre_alarmreport_20261229`；最终 latest（第 4 版，含 no-video 处理）：25=`31b4e47d6ccb`、68=`511a1961de0f`。**坑**：首次发布会用 publish 里的 appsettings.json 覆盖旧镜像定制配置（DB 路径 `./Docs/data.db`），导致 SQLite “unable to open database file”；已据旧镜像配置重建修复（见 KI-094）。
+  - Web 重新 build + 部署两盒（旧 dist 备份 `dist.bak_iter99_20261229_141043/141045`），参数页/任务页生效。
+- **验证**：
+  - 真实端点（测试后已清空）：25 告警 `e9446ac5-ac96-4d8d-9cc0-0f256528f4bf`（25K，未穿反光衣）→ 日志 `video uploaded successfully. videoId=86ee7471-f74c-448c-b89c-4fb019484f57`、`reported successfully ... type=NoVest videoId=86ee7471...`；68 告警 `c42eabfa-5190-4247-8497-64c442fa211f`（福建公司-龙港项目-预制场，未穿反光衣）→ `videoId=06e1e66d-3cd5-4b37-a005-9ecaf320a0e0`、`reported successfully ... type=NoVest`。两盒随后执行 `alarm_upload_test.py cleanup`：`ServiceUpload=''`、`AlarmReportDelaySeconds=120`、`tb_task/tb_alarm.report_address` 无 `http://111.228.37.81` 残留、后续日志无上传；`verify_final_state.py` 确认每盒仅保留 1 条成功测试行（report_status=1）且 video_id 已写入，其余 report_address 为空。
+  - API 健康：25/68 `curl http://127.0.0.1:1001/api/User/UserInfo` 401 且 0.005~0.043s；新容器启动日志含 `AlarmReportingWorker starting.`，无 `EnsureAlarmReportSchema failed`/`Error processing alarms`/SQLite 错误。
+  - 最终版 mock 回归（25，本地 mock 接收端，不触达生产/接收端真值）：无视频告警 `2cf9449e-f2f4-4aa0-bad8-0451bf976fe4`（25K 抽烟/打电话）→ 未调用视频上传，告警 JSON `VideoFile=""`、`Result.Type=Smoking`、`ImageDataLabeled=138616B`；有视频告警 `9d76e8a2-b01a-4760-95ea-40b36421c2a7`（25K 人员聚集）→ 上传 multipart（含 TaskSession/BoardId/BoardIp/GBTaskChnId/SipBTaskChnId/UniqueId/GBDeviceId + 文件）返回 `MOCK-VIDEO-E8C5FFF32733`，告警 JSON `VideoFile=`该 ID、`Result.Type=PeopleGather`、`ImageDataLabeled=144396B`；随后 mock 配置清理并停止（18080 不再监听），两条测试告警恢复 pending，两盒 ServiceUpload/任务/告警报文地址仍为空。
+  - UI（Playwright 实际页面，25/68）：参数页出现“文件服务器 HTTP 地址 / ServiceUpload”字符串输入+保存；填 `abc` 被前端拦截且无 UpdateParamConfig 请求；合法 URL 保存 HTTP 200；清空保存 HTTP 200（修复前 400）；任务编辑页填 `abc` 显示“请输入以 http:// 或 https:// 开头的有效URL”。截图 `.work/ui_alarmreport_param_25.png`、`.work/ui_alarmreport_task_25.png`（及 68 版本，另复制到 `docs/assets/`）。
+- **边界/注意**：本次未改 C++ AI，`aidetect` 仍为 `v1.4.81`，仅 .NET API/Web 与文档；report_address 为空的旧 pending 告警不处理；RTSP 等非 ISC/gcloud 通道的 mediaName 回退 `tb_channel.code`，接收端设备表不匹配时会失败重试；未映射的中文类别同样失败重试（需补映射）；真值已清空，正式启用需在任务配置填真实上报地址、参数配置填文件服务器 HTTP 地址。
 
 ### 迭代 132 — 2026-12-25 — 25 任务管理页一直转圈：aibox-api 进程在但 HTTP 全卡死；清理无效 report_address + 日志轮转 + API watchdog（并补记 12-19 68 ffmpeg 权限修复）
 

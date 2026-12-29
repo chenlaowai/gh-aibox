@@ -1,6 +1,7 @@
 using HNKC.AIBox.Admin.Api.Swagger;
 using HNKC.AIBox.AITask;
 using HNKC.AIBox.Entities;
+using HNKC.AIBox.Enums;
 using HNKC.AIBox.Services.Admin.Api;
 using HNKC.AIBox.SqlSugars.Extensions;
 using HNKC.AIBox.SqlSugars.UnitOfTransaction;
@@ -14,6 +15,7 @@ using Microsoft.OpenApi.Models;
 using Serilog;
 using Serilog.Events;
 using Serilog.Sinks.Elasticsearch;
+using SqlSugar;
 using System.Text;
 
 namespace HNKC.AIBox.Services.Admin.Api
@@ -248,6 +250,50 @@ namespace HNKC.AIBox.Services.Admin.Api
                 });
             }
 
+        }
+
+        /// <summary>
+        /// 告警上报生产化（2026-12-29）：为旧库补齐 tb_alarm.video_id、并在参数配置中幂等插入 ServiceUpload。
+        /// 失败不阻塞启动（部署时会先备份并迁移；此处在全新/旧库上兜底）。
+        /// </summary>
+        public static void EnsureAlarmReportSchema(this WebApplication app)
+        {
+            try
+            {
+                using var scope = app.Services.CreateScope();
+                var sqlSugar = scope.ServiceProvider.GetRequiredService<ISqlSugarClient>();
+
+                var hasVideoId = sqlSugar.Ado.GetInt(
+                    "SELECT COUNT(*) FROM pragma_table_info('tb_alarm') WHERE name = 'video_id'") > 0;
+                if (!hasVideoId)
+                {
+                    sqlSugar.Ado.ExecuteCommand("ALTER TABLE tb_alarm ADD COLUMN video_id TEXT NULL");
+                }
+
+                var hasServiceUpload = sqlSugar.Ado.GetInt(
+                    "SELECT COUNT(*) FROM tb_param_config WHERE code = 'ServiceUpload' AND is_delete = 0") > 0;
+                if (!hasServiceUpload)
+                {
+                    sqlSugar.Ado.ExecuteCommand(
+                        "INSERT INTO tb_param_config (id, name, code, param_type, param_value, remark, created, modified, is_delete, is_show) " +
+                        "VALUES (@id, @name, @code, @paramType, @paramValue, @remark, @created, @modified, 0, 1)",
+                        new
+                        {
+                            id = Guid.NewGuid().ToString(),
+                            name = "文件服务器 HTTP 地址",
+                            code = SysConfCode.ServiceUpload,
+                            paramType = "系统参数",
+                            paramValue = string.Empty,
+                            remark = "文件服务器HTTP地址，告警视频上传使用（所有任务共用；对应生产参数 ServiceUpload）",
+                            created = DateTime.Now,
+                            modified = DateTime.Now
+                        });
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"EnsureAlarmReportSchema failed: {ex.Message}");
+            }
         }
 
     }

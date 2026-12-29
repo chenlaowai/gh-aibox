@@ -117,7 +117,19 @@ const rules = {
   code: [{ required: true, message: '请输入任务编号' }, { message: '编码不超过50个字符', trigger: ['input', 'blur'], max: 50 }],
   remark: [{ required: true, message: '请输入任务描述' }, { message: '描述不超过100个字符', trigger: ['input', 'blur'], max: 100 }],
   channelId: [{ required: true, message: '请输入视频编号' }],
-  reportAddress: [{ required: true, message: '请输入上报地址URL' }, { message: 'URL不超过255个字符', trigger: ['input', 'blur'], max: 255 }],
+  reportAddress: [
+    { required: true, message: '请输入上报地址URL' },
+    { message: 'URL不超过255个字符', trigger: ['input', 'blur'], max: 255 },
+    {
+      validator: (_rule: any, value: string) => {
+        if (!value)
+          return true
+        return /^https?:\/\/[^\s]+$/i.test(value.trim())
+      },
+      message: '请输入以 http:// 或 https:// 开头的有效URL',
+      trigger: ['input', 'blur'],
+    },
+  ],
   frameInterval: [{ required: true, message: '请输入间隔帧数' }, { type: 'number' as const, min: 2, message: '间隔帧数必须大于等于2', trigger: ['input', 'blur'] }],
   detectThreshold: [{ required: true, message: '请输入触发帧数' }, { type: 'number' as const, min: 1, message: '触发帧数必须大于等于1', trigger: ['input', 'blur'] }],
   cooldownTime: [{ required: true, message: '请输入上报间隔' }, { type: 'number' as const, min: 3, message: '上报间隔必须大于等于3', trigger: ['input', 'blur'] }],

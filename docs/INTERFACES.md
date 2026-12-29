@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 128
-updated: 2026-12-17
+iteration: 133
+updated: 2026-12-29
 commit: -
 -->
 
@@ -335,3 +335,12 @@ Content-Type: application/json
 - Python `websockets` 客户端：连 9000，发 taskId/`all_1`/heartbeat，解析 4 字节长度 + JSON + JPEG，校验 `FF D8`。
 - 告警：mock 后端收到相对 `DATA_ROOT` 的路径（文件存在于 DATA_ROOT 下）；图片带框、视频无框。
 - 所有接口测试再在 Docker 内跑一遍。
+
+## 8. 告警上报：.NET → 平台/文件服务器（2026-12-29，迭代 133）
+
+- **任务配置 `report_address`（Web 字段 ReportAddress，DB `tb_task.report_address`）**：告警报文 JSON 上报地址；告警入库时保存地址副本到 `tb_alarm.report_address`，worker 只处理 report_address 非空且为 http(s) URL 的告警（为空的历史 pending 告警不上报）。前端/后端校验 http(s) URL；部署迁移会清空非法值。
+- **全局参数 `ServiceUpload`（参数配置，字符串，默认空）**：所有任务共用的告警视频上传地址；参数配置页可编辑/清空（清空表示不启用视频上传）。API：`POST /api/ParamConfig/UpdateParamConfig`，`ParamValue` 为空允许保存；ServiceUpload 非空必须 http(s)，其它参数仍必填。
+- **顺序**：worker 先 `POST {ServiceUpload}`（`multipart/form-data`；字符串字段 `TaskSession/BoardId/BoardIp/GBTaskChnId/SipBTaskChnId/UniqueId/GBDeviceId`，文件字段 `video`，文件名保留 `.mp4` 后缀）→ 响应为 JSON 且 `Result.Code==0` 且 `VideoId` 非空；成功则持久化 `tb_alarm.video_id`。随后 `POST {alarm.report_address}`，`Content-Type: application/json`，生产格式字段（PascalCase，接收端大小写不敏感）：`AlarmId/BoardId/BoardIp/DataId/GBDeviceId/GBTaskChnId/SipBTaskChnId/TaskSession/TaskDesc/UniqueId/Time/TimeStamp/Type/Summary/VideoFile/LocalLabeledPath/LocalRawPath/ImageDataLabeled/Media{MediaName,MediaDesc,MediaUrl,...}/Result{Type,Description,...}/GPS/SensorData/Addition`。
+- **关键字段**：`Media.MediaName`=设备码（ISC 取 `cameraIndexCode`，gcloud 取 `gcloud://<code>`，其它回退 `tb_channel.code`）；`Result.Type`=生产 `ai_type`（见 ADR-159 映射）；`VideoFile`=视频上传返回的 `videoId`（无视频为空字符串）；`ImageDataLabeled`=告警标注图 JPEG Base64（无 data: 前缀）；`LocalLabeledPath`=唯一且带 `.jpg` 后缀；`Time`=yyyy-MM-dd HH:mm:ss；`TimeStamp`=微秒。
+- **成功判定/重试**：视频 HTTP 200 + JSON code 0 + VideoId；告警 HTTP 200 且（非 JSON 或 `Result.Code==0`）。成功 `tb_alarm.report_status=1`，失败=2 并在 `AlarmReportRetryIntervalSeconds` 后重试；延迟由 `AlarmReportDelaySeconds` 控制；`video_id` 已存则跳过视频上传直接复用。视频/图片文件不存在、ServiceUpload 未配置、非法 URL、未知类别/媒体名均作为失败原因写入日志。
+- **无视频**：AI v1.4.79 起无视频告警写 `video_path='no-video.mp4'` 标记（文件不存在）；worker 将该标记（大小写不敏感）与空路径一样按无视频处理，跳过 `ServiceUpload`，`VideoFile` 传空字符串。

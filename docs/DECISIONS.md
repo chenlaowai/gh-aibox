@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 132
-updated: 2026-12-25
+iteration: 133
+updated: 2026-12-29
 commit: -
 -->
 
@@ -2369,3 +2369,14 @@ commit: -
 - 代价：API 再次 `000` 时最多 3 分钟由 watchdog 自动重启（页面短暂不可用）；清空 report_address 的任务不再尝试上传告警
   （此前因非法 URL 从未成功）。恢复上报需在任务里填写完整 URL。
 - 关联：KI-061；本次 API 卡死根因未完全定位，watchdog 为兜底。
+### ADR-159 告警上报按生产协议实现：全局 ServiceUpload 上传视频 → 任务 report_address 上报生产 JSON；VideoId 持久化在 tb_alarm.video_id（2026-12-29）
+
+- 背景：原 `.NET AlarmReportingWorker` 只 POST 旧 DTO（`AlarmId/TaskName/ChannelName/ImageBase64/VideoBase64` 等），不符合生产盒子与接收端协议。生产反编译（`AlarmUploader/UploadJob/DefaultReporter/AlarmBean::toJson`）确认：先上传视频拿 `VideoId`，再向任务 `MetadataUrl`（UI“上报地址”）POST 生产格式告警 JSON；接收端文档要求 `media.mediaName=设备码`、`result.type=ai_type`、`videoFile=videoId`、`imageDataLabeled=标注图 Base64`、`localLabeledPath` 唯一带后缀。
+- 决定：
+  1. 参数配置新增全局参数 `ServiceUpload`（文件服务器 HTTP 地址，所有任务共用，默认空），参数页支持字符串编辑/清空；任务 `report_address` 继续按任务配置。
+  2. 重写 `AlarmReportingWorker`：视频存在时先 multipart 上传（字段 `TaskSession/BoardId/BoardIp/GBTaskChnId/SipBTaskChnId/UniqueId/GBDeviceId` + `video` 文件）→ 校验 JSON `Result.Code==0` 且 `VideoId` 非空；再 POST 生产格式 JSON（标注图 Base64 作 `ImageDataLabeled`、`VideoFile=videoId`、`Media.MediaName`、类型码/Summary/Description/时间等）；HTTP 200 + 响应 code 0 判成功；失败按 `AlarmReportRetryIntervalSeconds` 重试。AI 的 `no-video.mp4` 标记（文件不存在）按无视频处理：跳过视频上传，`VideoFile` 传空字符串。
+  3. `tb_alarm` 增加 `video_id` 持久化 `VideoId`，重试时复用，避免每次重传视频；启动时 `EnsureAlarmReportSchema` 幂等加列/插入 `ServiceUpload` 参数行（旧库兼容）。
+  4. 告警类别→生产类型码映射：未佩戴/未戴安全帽→NoHelmet；未穿反光衣（反光服）→NoVest；抽烟/抽烟行为→Smoking；打电话→Calling；玩手机→Playing；人员聚集→PeopleGather；未穿戴/未穿救生衣→BoatNoLifeJacket；工作服/工装/工服/制服→NoSuit；组合“抽烟/打电话”默认 Smoking；已是生产码则原样；未知类别返回失败并重试（需补映射）。
+  5. 媒体名：ISC `cameraIndexCode`、gcloud `gcloud://<code>`、其它回退 `tb_channel.code`（接收端 `tb_video_device.code` 不匹配时会失败重试）。
+- 代价/边界：图片仅上报标注图（`img_path`，AI 保存的带框图）；无原图/相对框/证据附件；`report_address` 为空的旧 pending 告警不上报；非法 URL 直接标记失败（避免旧版无限 POST）；未知类别/非 ISC/gcloud 通道可能持续失败重试；测试用真值 URL 已按用户要求清空。
+- 关联：ADR-158（非法 report_address 清理与日志轮转）；KI-093（边界）/KI-094（镜像重建覆盖 appsettings 的坑）；`Api` 改动同时影响 `UpdateParamConfigRequest`（空值允许）。

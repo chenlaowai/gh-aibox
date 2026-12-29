@@ -1,4 +1,4 @@
-﻿using HNKC.AIBox.Enums;
+using HNKC.AIBox.Enums;
 using SqlSugar;
 
 namespace HNKC.AIBox.Entities;
@@ -81,4 +81,10 @@ public class Tb_Alarm
     /// </summary>
     [SugarColumn(ColumnName = "modified")]
     public DateTime Modified { get; set; }
+
+    /// <summary>
+    /// 视频上传后文件服务器返回的唯一标识（对应上报报文 VideoFile）
+    /// </summary>
+    [SugarColumn(ColumnName = "video_id", IsNullable = true)]
+    public string VideoId { get; set; }
 }
