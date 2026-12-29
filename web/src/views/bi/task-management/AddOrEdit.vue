@@ -118,7 +118,6 @@ const rules = {
   remark: [{ required: true, message: '请输入任务描述' }, { message: '描述不超过100个字符', trigger: ['input', 'blur'], max: 100 }],
   channelId: [{ required: true, message: '请输入视频编号' }],
   reportAddress: [
-    { required: true, message: '请输入上报地址URL' },
     { message: 'URL不超过255个字符', trigger: ['input', 'blur'], max: 255 },
     {
       validator: (_rule: any, value: string) => {
@@ -364,7 +363,7 @@ onMounted(async () => {
               <n-input
                 v-model:value="formModel.reportAddress"
                 v-trim
-                placeholder="请输入上报地址URL"
+                placeholder="选填：请输入上报地址URL，留空仅记录告警不上报"
               />
             </n-form-item>
           </n-gi>

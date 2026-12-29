@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 133
+iteration: 134
 updated: 2026-12-29
 commit: -
 -->
@@ -10,6 +10,7 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-29 任务上报地址改为选填（九十四，API/Web）**：任务配置“上报地址”不再必填，留空时告警只入库并在告警预览展示，不做外部上报；非空时仍校验 http(s) URL。`.NET AlarmReportingWorker` 增加保护：任务当前上报地址为空时跳过该任务待上报告警并清掉告警行旧地址（不改状态），有效上报地址改用任务当前 `report_address`。已构建部署两盒 Web/API（Web 备份 `dist.bak_iter99_20261229_145326/145327`；API latest v5：25 `bd476ed12707`、68 `33967bc66ab8`；回滚 `aibox-api:pre_optionalreport_20261229`）。Playwright 25/68 与 25 mock 验证通过；未改 AI 镜像（仍 v1.4.81）。详见 PROGRESS 迭代 134 / ADR-160。
 - **2026-12-29 告警上报生产化（九十三，API/Web，25/68 已验证并清空真值）**：rea 更新到 7.2.0；反编译生产 `AlarmUploader/UploadJob/DefaultReporter` 确认“先上传视频拿 VideoId，再向任务上报地址 POST 生产 JSON”。重写 `.NET AlarmReportingWorker`：全局参数 `ServiceUpload` 上传视频（multipart → `VideoId`）→ 任务 `report_address` 上报生产报文（`ImageDataLabeled` 标注图 Base64、`VideoFile=videoId`、`Media.MediaName`、`Summary/Result.Type/Description`、时间戳等），成功条件 HTTP 200 + `Result.Code==0`；失败按重试间隔重试，`tb_alarm.video_id` 持久化复用；非法 URL 不再无限 POST。参数配置页新增“文件服务器 HTTP 地址”（字符串输入、可清空、http(s) 校验），任务上报地址增加 URL 校验；`UpdateParamConfigRequest` 允许空值（否则清空保存 400）。两盒已部署 API（旧镜像保留 `aibox-api:pre_alarmreport_20261229`）与 Web，DB 备份 `/home/linaro/data.db.bak_alarmreport_20261229_{25,68}`。真值测试：25 25K 告警 videoId `86ee7471-f74c-448c-b89c-4fb019484f57`、68 龙港预制场告警 videoId `06e1e66d-3cd5-4b37-a005-9ecaf320a0e0`，均 `reported successfully type=NoVest`；随后两盒清空 `ServiceUpload`/任务与告警 `report_address`、延迟恢复 120s，日志无后续上传。UI Playwright 验证参数保存/清空均 200、非法 URL 被拦截。另修复 `no-video.mp4` 无视频标记被误当缺失视频的问题（跳过视频上传、`VideoFile` 为空，本地 mock 回归通过）。本次未改 C++ AI，镜像仍 `aidetect:v1.4.81`。详见 PROGRESS 迭代 133 / ADR-159 / KI-093/KI-094。
 - **2026-12-25 任务管理页一直转圈（九十二，aibox-api 卡死，已恢复）**：25 上 nginx/AI 正常，但 `aibox-api` 进程在、端口 1001 在听、
   CPU/内存/DB 正常，却所有 HTTP（含 `/swagger`、`/health`、/aibox/api/*）0 响应 → `.NET` HTTP 管道卡死；`docker restart` 后恢复。
@@ -168,6 +169,7 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-29 任务上报地址改为选填（九十四，API/Web）**：任务配置“上报地址”不再必填，留空时告警只入库并在告警预览展示，不做外部上报；非空时仍校验 http(s) URL。`.NET AlarmReportingWorker` 增加保护：任务当前上报地址为空时跳过该任务待上报告警并清掉告警行旧地址（不改状态），有效上报地址改用任务当前 `report_address`。已构建部署两盒 Web/API（Web 备份 `dist.bak_iter99_20261229_145326/145327`；API latest v5：25 `bd476ed12707`、68 `33967bc66ab8`；回滚 `aibox-api:pre_optionalreport_20261229`）。Playwright 25/68 与 25 mock 验证通过；未改 AI 镜像（仍 v1.4.81）。详见 PROGRESS 迭代 134 / ADR-160。
 - **2026-12-29 告警上报生产化（九十三，API/Web，25/68 已验证并清空真值）**：rea 更新到 7.2.0；反编译生产 `AlarmUploader/UploadJob/DefaultReporter` 确认“先上传视频拿 VideoId，再向任务上报地址 POST 生产 JSON”。重写 `.NET AlarmReportingWorker`：全局参数 `ServiceUpload` 上传视频（multipart → `VideoId`）→ 任务 `report_address` 上报生产报文（`ImageDataLabeled` 标注图 Base64、`VideoFile=videoId`、`Media.MediaName`、`Summary/Result.Type/Description`、时间戳等），成功条件 HTTP 200 + `Result.Code==0`；失败按重试间隔重试，`tb_alarm.video_id` 持久化复用；非法 URL 不再无限 POST。参数配置页新增“文件服务器 HTTP 地址”（字符串输入、可清空、http(s) 校验），任务上报地址增加 URL 校验；`UpdateParamConfigRequest` 允许空值（否则清空保存 400）。两盒已部署 API（旧镜像保留 `aibox-api:pre_alarmreport_20261229`）与 Web，DB 备份 `/home/linaro/data.db.bak_alarmreport_20261229_{25,68}`。真值测试：25 25K 告警 videoId `86ee7471-f74c-448c-b89c-4fb019484f57`、68 龙港预制场告警 videoId `06e1e66d-3cd5-4b37-a005-9ecaf320a0e0`，均 `reported successfully type=NoVest`；随后两盒清空 `ServiceUpload`/任务与告警 `report_address`、延迟恢复 120s，日志无后续上传。UI Playwright 验证参数保存/清空均 200、非法 URL 被拦截。另修复 `no-video.mp4` 无视频标记被误当缺失视频的问题（跳过视频上传、`VideoFile` 为空，本地 mock 回归通过）。本次未改 C++ AI，镜像仍 `aidetect:v1.4.81`。详见 PROGRESS 迭代 133 / ADR-159 / KI-093/KI-094。
 - **2026-12-25 任务管理页一直转圈（九十二，aibox-api 卡死，已恢复）**：25 上 nginx/AI 正常，但 `aibox-api` 进程在、端口 1001 在听、
   CPU/内存/DB 正常，却所有 HTTP（含 `/swagger`、`/health`、/aibox/api/*）0 响应 → `.NET` HTTP 管道卡死；`docker restart` 后恢复。
@@ -287,7 +289,7 @@ commit: -
   解码实测仅 10~17fps，无法 25fps 实时。详见 PROGRESS 迭代 110。
 ## 下一步
 
-- **告警上报正式启用（2026-12-29 起）**：真值测试完成后两盒 `tb_task.report_address` 与参数 `ServiceUpload` 均已清空；正式启用时在任务配置填真实上报地址、参数配置填“文件服务器 HTTP 地址”。当前仅 mapped 的类型码可用（NoHelmet/NoVest/Smoking/Calling/Playing/PeopleGather/BoatNoLifeJacket/NoSuit）；非 ISC/gcloud 通道的 `mediaName` 回退 `tb_channel.code`，若接收端设备表不匹配会失败并按 `AlarmReportRetryIntervalSeconds` 重试；旧 pending 告警若 `report_address` 为空不会上报。
+- **告警上报正式启用（2026-12-29 起）**：真值测试完成后两盒 `tb_task.report_address` 与参数 `ServiceUpload` 均已清空；任务配置“上报地址”已改为选填，留空时只记录告警、不上报，正式启用时在任务配置填真实上报地址、参数配置填“文件服务器 HTTP 地址”。当前仅 mapped 的类型码可用（NoHelmet/NoVest/Smoking/Calling/Playing/PeopleGather/BoatNoLifeJacket/NoSuit）；非 ISC/gcloud 通道的 `mediaName` 回退 `tb_channel.code`，若接收端设备表不匹配会失败并按 `AlarmReportRetryIntervalSeconds` 重试；旧 pending 告警若 `report_address` 为空不会上报。
 - **反光衣识别误判复核**：该告警画面里人员像是穿着荧光背心、且紧贴画面下边缘只露上半身，检测框 1035,580,1179,719；
   基座 people 置信度 0.816 刚过 0.8 阈值；“未穿反光衣”的结果建议用该场景样本复核（模型精度问题，与本次时序 bug 不同）。
 - **dmabuf 增长/偶发整机重启（KI-059/KI-060/KI-091）**：当前靠“dmabuf>1350 空闲时进程回收 + 宿主 watchdog（失败 3 次 restart、
@@ -869,7 +871,7 @@ commit: -
 
 ## 下一步
 
-- **告警上报正式启用（2026-12-29 起）**：真值测试完成后两盒 `tb_task.report_address` 与参数 `ServiceUpload` 均已清空；正式启用时在任务配置填真实上报地址、参数配置填“文件服务器 HTTP 地址”。当前仅 mapped 的类型码可用（NoHelmet/NoVest/Smoking/Calling/Playing/PeopleGather/BoatNoLifeJacket/NoSuit）；非 ISC/gcloud 通道的 `mediaName` 回退 `tb_channel.code`，若接收端设备表不匹配会失败并按 `AlarmReportRetryIntervalSeconds` 重试；旧 pending 告警若 `report_address` 为空不会上报。
+- **告警上报正式启用（2026-12-29 起）**：真值测试完成后两盒 `tb_task.report_address` 与参数 `ServiceUpload` 均已清空；任务配置“上报地址”已改为选填，留空时只记录告警、不上报，正式启用时在任务配置填真实上报地址、参数配置填“文件服务器 HTTP 地址”。当前仅 mapped 的类型码可用（NoHelmet/NoVest/Smoking/Calling/Playing/PeopleGather/BoatNoLifeJacket/NoSuit）；非 ISC/gcloud 通道的 `mediaName` 回退 `tb_channel.code`，若接收端设备表不匹配会失败并按 `AlarmReportRetryIntervalSeconds` 重试；旧 pending 告警若 `report_address` 为空不会上报。
 - **反光衣识别误判复核**：该告警画面里人员像是穿着荧光背心、且紧贴画面下边缘只露上半身，检测框 1035,580,1179,719；
   基座 people 置信度 0.816 刚过 0.8 阈值；“未穿反光衣”的结果建议用该场景样本复核（模型精度问题，与本次时序 bug 不同）。
 - **dmabuf 增长/偶发整机重启（KI-059/KI-060/KI-091）**：当前靠“dmabuf>1350 空闲时进程回收 + 宿主 watchdog（失败 3 次 restart、

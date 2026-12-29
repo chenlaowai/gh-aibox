@@ -131,6 +131,7 @@ namespace HNKC.AIBox.Services
 
                 bool success = false;
                 bool cancelled = false;
+                bool skipped = false;
                 string failureReason = null;
                 string taskName = null;
                 string aiType = null;
@@ -149,6 +150,20 @@ namespace HNKC.AIBox.Services
                     {
                         failureReason = "任务不存在";
                     }
+                    else if (string.IsNullOrWhiteSpace(task.ReportAddress))
+                    {
+                        // 任务配置的上报地址为空：按“只记录到告警预览、不外部上报”处理。
+                        // 同时清掉告警行上历史遗留的 report_address，避免清空任务地址后旧待上报告警继续外发。
+                        skipped = true;
+                        alarm.ReportAddress = string.Empty;
+                        alarm.Modified = DateTime.Now;
+                        await sqlSugar.Updateable(alarm)
+                            .UpdateColumns(a => new { a.ReportAddress, a.Modified })
+                            .ExecuteCommandAsync(stoppingToken);
+                        _logger.LogInformation(
+                            "Alarm {AlarmId} skipped: task report address is empty; stale alarm report address cleared.",
+                            alarm.Id);
+                    }
                     else if (channel == null)
                     {
                         failureReason = "通道不存在";
@@ -157,9 +172,9 @@ namespace HNKC.AIBox.Services
                     {
                         failureReason = "告警类别不存在";
                     }
-                    else if (!IsHttpUrl(alarm.ReportAddress, out var reportUri))
+                    else if (!IsHttpUrl(task.ReportAddress, out var reportUri))
                     {
-                        failureReason = $"任务上报地址不是有效的HTTP(S)URL: {alarm.ReportAddress}";
+                        failureReason = $"任务上报地址不是有效的HTTP(S)URL: {task.ReportAddress}";
                     }
                     else
                     {
@@ -265,7 +280,7 @@ namespace HNKC.AIBox.Services
                 }
                 finally
                 {
-                    if (!cancelled)
+                    if (!cancelled && !skipped)
                     {
                         alarm.ReportStatus = success ? ReportStatusEnum.Success : ReportStatusEnum.Failed;
                         alarm.Modified = DateTime.Now;
@@ -283,6 +298,7 @@ namespace HNKC.AIBox.Services
                 }
 
                 if (cancelled) break;
+                if (skipped) continue;
 
                 if (success)
                 {

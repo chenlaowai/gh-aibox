@@ -1,10 +1,22 @@
 <!-- pm:meta
-iteration: 133
+iteration: 134
 updated: 2026-12-29
 commit: -
 -->
 
 # 迭代台账
+
+### 迭代 134 — 2026-12-29 — 任务上报地址改为选填：留空只记录告警不上报；清空任务地址后旧待上报告警不再外发
+
+- **需求**：任务配置“上报地址”改为非必填；不填时告警只记录在告警预览，不进行外部上报。
+- **前端**（`web/src/views/bi/task-management/AddOrEdit.vue`）：移除 `reportAddress` 的 `required` 规则；保留非空 http(s) URL 与 255 字符校验；占位提示改为“选填：请输入上报地址URL，留空仅记录告警不上报”。重构建 web 并部署两盒（dist 备份 `dist.bak_iter99_20261229_145326/145327`）。
+- **后端**（`AlarmReportingWorker`）：保留按告警行 `report_address` 非空筛选，但实际上报地址改用任务当前 `report_address`；当任务当前 `report_address` 为空时，跳过该告警、保持其原状态，并清空告警行遗留的 `report_address`，避免任务清空地址后历史待上报告警继续外发。重新构建部署 API：最终 latest（v5）25=`bd476ed12707`、68=`33967bc66ab8`；回滚 tag `aibox-api:pre_optionalreport_20261229`（v4，25 `31b4e47d6ccb`/68 `511a1961de0f`）；保留 `aibox-api:pre_alarmreport_20261229`。
+- **验证**：
+  - UI Playwright（25/68）：上报地址 label 无必填星号；清空并 blur 后 `.n-form-item-feedback` 为空（无“请输入上报地址URL”错误）；填 `abc` blur 显示“请输入以 http:// 或 https:// 开头的有效URL”；无 pageerror/4xx。截图 `docs/assets/alarmreport_reportaddress_optional_25_20261229.png` / `_68_...png`。
+  - Worker 空地址保护（25，mock）：任务 25K 的 `report_address` 保持为空，仅把告警 `82d2976d-7919-40c0-bc94-222f3ff29281` 的 `report_address` 设为 mock URL；运行后日志 `skipped: task report address is empty; stale alarm report address cleared.`，`mock_requests.jsonl`=0 行，告警行 `report_address` 变为空、`report_status` 保持 0、`video_id` 为空。
+  - 正常流程回归（25，v5 mock）：任务+告警地址+ServiceUpload 指向 mock 时，无视频告警 `2cf9449e-...` 跳过视频上传并以 `VideoFile=""` 上报（Smoking，`ImageDataLabeled` 138616B），有视频告警 `9d76e8a2-...` 上传 multipart（7 字段+文件）返回 `MOCK-VIDEO-E5F9DB70C830` 并以该 ID 上报（PeopleGather，`ImageDataLabeled` 144396B）；随后清理 mock 配置、恢复告警 pending、停止 mock。
+  - 最终两盒：`ServiceUpload=''`、`AlarmReportDelaySeconds=120`、`tb_task/tb_alarm.report_address` 全空、告警行仅 1 条成功记录带 `video_id`、API 401 探测约 0.003s、无 worker/DB 错误。
+- **边界**：上报地址为空的任务告警仍正常入库/告警预览（状态保持待上传等原值）；清空地址后旧待上报告警不再外发；之后重新填地址只影响后续新告警（被清空的旧告警行不会回填地址）。未改 C++ AI，`aidetect` 仍 v1.4.81。
 
 ### 迭代 133 — 2026-12-29 — 生产兼容告警上报（全局 ServiceUpload 视频上传 + 任务上报地址生产 JSON）+ rea 7.2.0 + 参数页字符串编辑；25/68 真值验证后清空
 

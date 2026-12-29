@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 133
+iteration: 134
 updated: 2026-12-29
 commit: -
 -->
@@ -917,8 +917,9 @@ commit: -
 - 映射边界：ISC 地址取 `cameraIndexCode`、`gcloud://<code>` 取 code、其它回退 `tb_channel.code`；接收端 `tb_video_device.code`/`ai_type` 不匹配时接口返回失败并进入重试。当前类型映射仅覆盖 NoHelmet/NoVest/Smoking/Calling/Playing/PeopleGather/BoatNoLifeJacket/NoSuit（中文关键字，见 ADR-159）；新增告警类别需同步映射，否则持续失败。
 - 图片只上报标注图 Base64（`img_path`），不传原图/RelativeBox/证据数组；`video_path='no-video.mp4'` 为 AI 的无视频标记（文件不存在），worker 按无视频处理：跳过 ServiceUpload，`VideoFile` 为空、仍上报；`AlarmReportDelaySeconds`/`AlarmReportRetryIntervalSeconds` 控制延迟/重试。
 - 25 测试告警 `e9446ac5-...`、68 测试告警 `c42eabfa-...` 保留 `report_status=1` 与 `video_id`；其 `report_address` 已清空，不会再次上传。
+- 2026-12-29 迭代 134：任务上报地址改为选填；为空时 worker 跳过该任务告警并清空告警行旧地址（不改状态），只保留告警记录/告警预览，不外发。
 ### KI-094（已修复，2026-12-29）aibox-api 镜像重建误覆盖部署定制 appsettings.json → SQLite “unable to open database file”
 
 - 现象：首次以旧 `aibox-api:latest` 为基底 `COPY` 整个 `dotnet publish` 产物后，API 401 探测正常但所有 DB 接口报 `SQLite Error 14: unable to open database file`；`EnsureAlarmReportSchema` 也静默失败。
 - 根因：旧镜像的 `/app/appsettings.json`（1364B，含 `ConnectionStrings.Sqlite=Data Source=./Docs/data.db` 及认证/AES/Storage 等部署定制配置）被仓库 `publish` 里的 142B 精简 appsettings.json 覆盖；`ProgramExtensions` 在环境 json 之后重新加载 appsettings.json，DB 路径变成仓库相对路径 `../../BuildingBlocks/HNKC.AIBox.Entities/Docs/data.db`（容器内不存在）。
-- 修复：重建镜像时从旧镜像 `docker cp` 恢复 `appsettings.json`/`appsettings.Production.json`/`web.config`/`Docs` 再构建；最终 25/68 latest 已用旧配置 + 新程序集重建（25 `31b4e47d6ccb`、68 `511a1961de0f`），API 401 0.005~0.043s、无 DB 错误。以后重建必须保留旧镜像配置（见 CONVENTIONS）。
+- 修复：重建镜像时从旧镜像 `docker cp` 恢复 `appsettings.json`/`appsettings.Production.json`/`web.config`/`Docs` 再构建；当时 25/68 latest（v4）已用旧配置 + 新程序集重建（25 `31b4e47d6ccb`、68 `511a1961de0f`；2026-12-29 迭代 134 后 latest 为 v5），API 401 0.005~0.043s、无 DB 错误。以后重建必须保留旧镜像配置（见 CONVENTIONS）。

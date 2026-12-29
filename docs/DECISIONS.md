@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 133
+iteration: 134
 updated: 2026-12-29
 commit: -
 -->
@@ -2380,3 +2380,12 @@ commit: -
   5. 媒体名：ISC `cameraIndexCode`、gcloud `gcloud://<code>`、其它回退 `tb_channel.code`（接收端 `tb_video_device.code` 不匹配时会失败重试）。
 - 代价/边界：图片仅上报标注图（`img_path`，AI 保存的带框图）；无原图/相对框/证据附件；`report_address` 为空的旧 pending 告警不上报；非法 URL 直接标记失败（避免旧版无限 POST）；未知类别/非 ISC/gcloud 通道可能持续失败重试；测试用真值 URL 已按用户要求清空。
 - 关联：ADR-158（非法 report_address 清理与日志轮转）；KI-093（边界）/KI-094（镜像重建覆盖 appsettings 的坑）；`Api` 改动同时影响 `UpdateParamConfigRequest`（空值允许）。
+### ADR-160 任务上报地址改为选填：留空只记录告警不上报；清空任务地址时清理告警行旧地址（2026-12-29）
+
+- 背景：用户要求任务配置“上报地址”非必填；没有填入时告警只在告警预览记录，不进行外部上报。
+- 决定：
+  1. 前端任务编辑页移除 `reportAddress` 的 `required` 规则（保留非空 http(s) URL 与 255 字符校验），占位提示明确“选填，留空仅记录告警不上报”。
+  2. `.NET AlarmReportingWorker` 以任务当前 `report_address` 作为有效上报地址；任务当前地址为空时跳过该告警（保持其状态不变），并清空告警行历史遗留的 `report_address`，防止清空任务地址后旧 pending/failed 告警继续外发。
+  3. 告警入库、告警预览展示逻辑不变：没有上报地址的告警仍写入 `tb_alarm` 并可在告警预览查看。
+- 代价/边界：清空任务地址后历史待上报告警不再上报，且之后重新填写地址只影响后续新告警（旧告警行的地址已清空）；`ServiceUpload` 为空时纯记录告警也不受影响。未改 C++/AI 镜像（仍 v1.4.81）。
+- 关联：ADR-159（告警上报生产协议）；FR-42。

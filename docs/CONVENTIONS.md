@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 133
+iteration: 134
 updated: 2026-12-29
 commit: -
 -->
@@ -32,7 +32,7 @@ commit: -
 - 告警片段（2026-12-19 v1.4.81 起）：包环时钟必须跟随真实到达时间（`AlarmRingRecorder::loop` 每包 slew，不得用首包 DTS 锚定后长期漂移）；片段从距 `alarm-pre` 最近的关键帧起播（距锚点 ≥1s），`post` 按 `pre_actual×post_/pre_` 缩放以保持回溯比例；环 keep=pre+post+6s；`AIDETECT_ALARM_BIAS_MS` 可正可负（默认 0）。代价：总时长随 GOP 变化，比例优先（KI-074/ADR-157）。
 - aibox-api 容器（2026-12-25 起）：重建必须带 `--log-opt max-size=100m --log-opt max-file=3`；宿主装
   `aibox_api_watchdog.timer`（`tools/aibox_api_watchdog.{sh,service,timer}`，60s 探 `/api/User/UserInfo`，3 次失败自动 restart）。
-  `tb_task.report_address`/`tb_alarm.report_address` 只允许完整 http(s) URL，非法值会被 worker 无限重试（KI-061/ADR-158）。
+  `tb_task.report_address`（任务配置“上报地址”）自 2026-12-29 起为**选填**：留空表示告警只记录/在告警预览展示，不外部上报；非空值必须是完整 http(s) URL（非法值会被 worker 判失败重试，KI-061/ADR-158）。`tb_alarm.report_address` 是创建时副本，worker 以任务当前地址为准；任务当前地址为空时会清空告警行旧地址并跳过（ADR-160）。
 - 告警上报（2026-12-29 起）：任务配置 `report_address` 是**告警报文**地址；参数配置 `ServiceUpload`（全局字符串参数，可为空）是**告警视频**上传地址。参数页对该参数必须渲染字符串输入并可保存空值；后端 `UpdateParamConfigRequest.ParamValue` 不能有 `[Required]`（否则清空保存 400），Controller 对 `ServiceUpload` 做 http(s) 校验、其它参数保留必填。
 - `tb_alarm.video_id` 保存 `UploadVideo` 返回的 `VideoId`；视频上传成功后立即持久化，告警上报失败重试时复用，不要每次重试重复上传视频。任务/通道/类型解析见 `AlarmReportingWorker.ResolveMediaName/ResolveAiType` 与 ADR-159。
 - 重建 `aibox-api` 镜像（2026-12-29 起）：必须以上一版 `aibox-api:latest` 为基底覆盖 `dotnet publish` 产物，并保留旧镜像里的 `appsettings.json`/`appsettings.Production.json`/`web.config`/`Docs`（旧镜像的 `appsettings.json` 含 `Data Source=./Docs/data.db` 等部署定制配置；直接 `COPY . /app/` 会把仓库里的 appsettings 覆盖过去，导致 `SQLite Error 14: unable to open database file`，见 KI-094）。重建前 `docker tag aibox-api:latest aibox-api:pre_...` 留回滚；重建容器仍必须带 `--log-opt max-size=100m --log-opt max-file=3`（KI-061）。
