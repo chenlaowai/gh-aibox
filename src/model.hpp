@@ -210,7 +210,8 @@ inline std::vector<ModelSpec> make_model_specs(const std::string& root) {
                  0,
                  "未穿反光衣",
                  1,
-                 // alpha=1/255 + top-50% crop: no-vest p0 0.88~0.92,
+                 // alpha=1/255 + whole-person crop (no top crop since the
+                 // reference v0.5.1, 2026-12-29): no-vest p0 0.88~0.92,
                  // vest p0 0.09~0.15 (test/aibox-model-web calibration).
                  1.0f / 255.0f,
                  0.0f,
@@ -667,4 +668,3 @@ private:
 };
 
 }  // namespace aidetect
-

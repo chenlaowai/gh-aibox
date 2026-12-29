@@ -94,6 +94,16 @@ using AlarmCallback = std::function<void(const std::string& task_id,
 // tile and the merge copies it into the shared canvas (no JPEG round trip).
 using TileFrameCallback =
     std::function<void(int group, int slot, sail::BMImage& tile, sail::Bmcv& bmcv)>;
+
+// 反光衣（vest）固定整人框：对齐 test/aibox-model-web v0.5.1（2026-12-29）及
+// 生产 libEdgeSystem.so PeopleAttributeMethod::boxesCropPolicy 位 5 的整框拷贝。
+// 旧安全帽（helmet）仍默认顶部 70%，低于阈值时再用整人框回退。
+inline float effective_attr_crop_ratio(const std::string& spec_name, float configured) {
+    if (spec_name == "vest") return 1.0f;
+    if (configured > 0.0f) return configured;
+    return spec_name == "helmet" ? 0.70f : 0.50f;
+}
+
 class Task {
 public:
     Task(TaskConfig cfg, int group, int slot, AppConfig app, ModelScheduler& scheduler,
@@ -339,10 +349,15 @@ public:
                     line += " | " + rt->spec->name + " conf=" +
                             std::to_string(rt->config.conf) + " deep=" +
                             (rt->config.people_deep ? "1" : "0");
-                if (rt->config.crop_ratio > 0 || rt->config.crop_expand > 0)
-                    line += " | " + rt->spec->name + " crop=" +
-                            std::to_string(rt->config.crop_ratio) + " expand=" +
-                            std::to_string(rt->config.crop_expand);
+                const bool is_attr = rt->spec->type == ModelType::AttrClassifier;
+                if (is_attr || rt->config.crop_ratio > 0 || rt->config.crop_expand > 0) {
+                    const float eff = is_attr
+                        ? effective_attr_crop_ratio(rt->spec->name, rt->config.crop_ratio)
+                        : rt->config.crop_ratio;
+                    line += " | " + rt->spec->name + " crop=" + std::to_string(eff) +
+                            (rt->spec->name == "vest" ? "(whole-person)" : "") +
+                            " expand=" + std::to_string(rt->config.crop_expand);
+                }
             }
             log_info(cfg_.task_id + " " + line);
         }
@@ -1971,8 +1986,9 @@ private:
                          std::to_string(ratio));
             }
         }
-        // Attribute classifiers (helmet/vest) take the top 30% of every person
-        // box, matching the production crop policy validated on alarm samples.
+        // Attribute classifiers: vest classifies the whole person box (fixed
+        // 1.0, reference v0.5.1); old-4-class helmet takes the top 70% and
+        // falls back to the whole person below threshold.
         for (auto& rt : models_) {
             if (rt->spec->type == ModelType::YoloV10Crop) {
                 if (!crop_enabled(rt->spec->name)) continue;
@@ -2415,9 +2431,7 @@ private:
                 // The old 0.95/0.99 floors overrode the user/task value and
                 // made vest alarms impossible at the calibrated 0.7.
                 const float crop_ratio =
-                    rt->config.crop_ratio > 0
-                        ? rt->config.crop_ratio
-                        : (rt->spec->name == "helmet" ? 0.70f : 0.50f);
+                    effective_attr_crop_ratio(rt->spec->name, rt->config.crop_ratio);
                 float prob = classify(crop_ratio);
                 // Helmet: a second full-person crop recovers heads clipped by
                 // the top-70% box, but only runs for uncertain cases.
@@ -7232,7 +7246,6 @@ private:
     std::atomic<bool> font_ok_{false};
 };
 }  // namespace aidetect
-
 
 
 

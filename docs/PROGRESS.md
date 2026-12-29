@@ -1,10 +1,30 @@
 <!-- pm:meta
-iteration: 136
+iteration: 137
 updated: 2026-12-29
 commit: -
 -->
 
 # 迭代台账
+
+### 迭代 137 — 2026-12-29 — 反光衣算法对齐演示平台 v0.5.1：去掉顶部裁剪比例，改为整人框（v1.4.86）
+
+- **需求/参考**：用户指出 206.25 上 `test/aibox-model-web` 刚更新为“反光衣裁剪区域去掉计算比例、改为整人”。平台 README 迭代 30 / v0.5.1（2026-12-29；`algorithms.py`/`detector.py` 23:03 更新）记录：生产 `libEdgeSystem.so` `PeopleAttributeMethod::boxesCropPolicy`（0x17f97d0）位 4（抽烟打电话）才做整宽+上半 50%，位 5（反光衣）走 0x17f98c0 直接拷贝源框 `cv::Rect` → 整人框进 224×224；`detector._run_vest` 固定 `crop_ratio=1.0`，`algorithms.py` 的 `vest` 去掉 `crop_ratio` 参数（旧 `config.json` 字段被 `normalize_config` 丢弃）。
+- **代码**：
+  - `src/task.hpp`：新增 `effective_attr_crop_ratio(spec_name, configured)`；`vest` 恒返回 `1.0f`（不读取 `rt->config.crop_ratio`），旧 `helmet` 保持默认 `0.70f` + 低于阈值整人框回退，其它 AttrClassifier 仍 `0.50f` 默认。构造时日志改为打印有效裁剪：`vest crop=1.000000(whole-person)`；`helmet`/`helmet_v3` 等仍打印有效值。
+  - `src/model.hpp` / `src/common.hpp`：更新 vest 整人框注释与 `crop_ratio` 字段说明（仅 helmet 使用，vest 忽略）。
+  - `src/server.hpp`：算法目录 vest 本来就没有 `crop_ratio`；补充整人框注释与 `attr_thresh` 说明。
+  - `web/src/constants/algoConfigCatalog.ts`：vest note/desc 改为整人框；移除 `crop_ratio` 参数（`AlgoConfigCards.collect()` 只按目录参数生成 valueConfig，新保存任务不再带该 code）。
+  - 未改 `.NET API`、AI 模型权重、告警上报与通道数据；未删除历史 DB 行：两盒 `tb_algo_config` 中 vest 的 `crop_ratio=0.5` 行（id `20a17df5-2685-41d0-ae62-a64a82a286b1`）保留，旧 `tb_task_algo.value_config` 中含 `crop_ratio` 的记录（两盒各 28 条，含旧 helmet）保留；vest 运行时忽略，等价于平台 `normalize_config` 丢弃旧 config 字段。
+- **构建/部署**：
+  - 两盒增量编译 C++ 成功；`docker build -t aidetect:v1.4.86` 成功：25 `9c7a8a36a847`（1.98GB）、68 `5aba41d10836`（2.2GB）。
+  - Web 本地 `npm run build` 成功，部署两盒（备份 `/data/transtation/nginx/project/aibox/dist.bak_iter99_20261229_233801`(25)/`233827`(68)）。
+  - 切换脚本 `/tmp/switch_aidetect.sh v1.4.86`：保留旧容器为 `aidetect_prev`（v1.4.81，restart=no）并复制 24 项 env 与 3 个 bind mount；新容器 `aidetect` restart=unless-stopped、同 `--network host --privileged --security-opt label=disable`。旧容器 stop（`-t 15`）25/68 均 `OLD_STOP_RC=0`（Exited 137），无需整机重启；`NEW_STARTED running aidetect:v1.4.86`。
+- **验证**：
+  - 两盒启动日志含 `helmet_v3 crop=0.000000 expand=1.140000 | vest crop=1.000000(whole-person) expand=0.000000`；`task reconcile: started=21 failed=0`(25)/`started=18 failed=0`(68)；AI health 401 ~0.001s、API 401、Web 200；`aidetect` 容器 Up。
+  - 任务状态保持：25 `status=1:21 / status=2:61`、68 `status=1:18 / status=2:64`，`测试_1` status=1。
+  - Playwright 两盒“其他配置-阈值配置”：6 张算法卡；反光衣卡片参数仅 `helmet_3cls_no_vest_threshold / nms_thresh / exceed_num / helmet_3cls_no_vest_sec / helmet_3cls_no_vest_alarm_sec`（无 `crop_ratio`），描述“对整人框分类，未穿的人框会变红报警”；页面整体的“裁剪比例”属于旧安全帽卡片；无 pageerror/4xx。截图 `docs/assets/vest_whole_person_threshold_{25,68}_20261229.png`。
+  - 二进制/镜像字符串包含 `whole-person`（`grep -a` 验证）；构建日志 `Built target aidetect`。
+- **回滚/注意**：`aidetect_prev` 容器与 `aidetect:v1.4.81` 镜像保留；回滚需停/删新容器并重新 create/start 旧镜像（env/mounts 已在旧容器）。旧 `tb_algo_config.crop_ratio` 行仍会由 API 返回，但 UI 不展示、C++ vest 忽略；旧 helmet 的 `crop_ratio` 参数与行为不变。
 
 ### 迭代 136 — 2026-12-29 — 通道“监控编码”改为生产同逻辑“相机编号”（tb_channel.code=MediaName/设备码），前端 UI、后端数据与上报 worker 同步（v1.4.85）
 

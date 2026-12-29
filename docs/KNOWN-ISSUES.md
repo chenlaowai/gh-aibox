@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 136
+iteration: 137
 updated: 2026-12-29
 commit: -
 -->
@@ -937,3 +937,10 @@ commit: -
 - 重复：`f89293207bb348ea9a1af4cc5f82d3bb`（四公司-三亚项目-钢筋加工区 / 测试视频_3）、`11000000021322002057`（测试视频_1 / 集团压测18）、`11000000021322001763`（测试视频_2 / 集团压测04）；`ChannelController` 已移除 `Code` 唯一性校验（保留名称唯一校验），DB 无唯一索引。允许一机多通道共享相机编号。
 - 新建/编辑通道必须填写相机编号；已存在通道不可在编辑页修改 code（表单 disabled），与生产 UI 一致。
 - 历史：迁移前数据库备份 `data.db.bak_cameranumber_20261229_25/68`；25K 相机编号 `f72a1af7a1b843bda1435f7f5611e80f`；测试_1 `11000000021322002057`。KI-093/095 中按地址推导 mediaName 的描述已过时，仅作历史参考。
+
+### KI-097（说明，2026-12-29，v1.4.86）反光衣固定整人框后，旧 crop_ratio DB/任务值继续保留但被忽略
+
+- 2026-12-29 平台 `aibox-model-web` v0.5.1 将反光衣裁剪改为整人框（不做顶部裁剪）；C++ `effective_attr_crop_ratio` 对 vest 固定返回 `1.0`，不读取 `ModelConfig.crop_ratio`。两盒 `tb_algo_config` 仍有 vest 的 `crop_ratio=0.5` 行（id `20a17df5-2685-41d0-ae62-a64a82a286b1`），旧任务 `tb_task_algo.value_config` 里也可能带 crop_ratio（两盒各 28 条任务算法记录含该 code，含旧 helmet），均保留不迁移，运行时忽略；Web 参数目录已去掉 vest 的 crop_ratio，新保存任务不再生成该 code。
+- 旧安全帽（helmet）仍使用 crop_ratio（默认 0.70，顶部 70% 裁剪，低于阈值再用整人框回退）；阈值配置页整体仍会出现“裁剪比例”，属于旧安全帽卡片，不是反光衣。
+- 验证：两盒 AI 启动日志 `vest crop=1.000000(whole-person)`；阈值页反光衣卡片 5 个参数（`helmet_3cls_no_vest_threshold / nms_thresh / exceed_num / helmet_3cls_no_vest_sec / helmet_3cls_no_vest_alarm_sec`），无 crop_ratio；Playwright 无 pageerror/4xx。
+- 回滚：旧容器 `aidetect_prev`（`aidetect:v1.4.81`，restart=no，已停止）与旧镜像保留；新容器 `aidetect` 为 `aidetect:v1.4.86`。

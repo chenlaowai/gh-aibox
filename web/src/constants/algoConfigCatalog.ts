@@ -79,8 +79,10 @@ export const ALGO_CATALOG: AlgoCardDef[] = [
     code: 'vest',
     name: '反光衣检测',
     minor: 5,
-    note: '生产 minor 5 · helmet 4 头分类器 out0 · 人形框上半身 · alpha=1/255',
-    desc: '检测画面中的人有没有穿反光背心；未穿的人框会变红报警。',
+    note: '生产 minor 5 · helmet 4 头分类器 out0 · 整人框（不做顶部裁剪） · alpha=1/255',
+    desc: '检测画面中的人有没有穿反光背心；对整人框分类，未穿的人框会变红报警。',
+    // 2026-12-29 (iteration 137): 对齐 aibox-model-web v0.5.1 —— 反光衣固定整人框，
+    // 不再暴露 crop_ratio 参数（旧 DB/任务配置值由 C++ 忽略）。
     params: [
       num('conf_thresh', 'helmet_3cls_no_vest_threshold', '未穿阈值', 0.05, 0.99, 0.01, 0.70, '',
         'out0 的“未穿反光衣”概率超过该值判为未穿；alpha=1/255 下未穿 0.88~0.92、穿反光衣 0.09~0.15。'),
@@ -88,8 +90,6 @@ export const ALGO_CATALOG: AlgoCardDef[] = [
       num('exceed_num', 'exceed_num', '触发人数', 1, 30, 1, 1, '人'),
       num('keep_sec', 'helmet_3cls_no_vest_sec', '持续确认', 0, 30, 0.5, 5.0, '秒'),
       num('repeat_sec', 'helmet_3cls_no_vest_alarm_sec', '上报间隔', 0, 600, 5, 30.0, '秒'),
-      num('crop_ratio', 'crop_ratio', '裁剪比例', 0.30, 1.00, 0.05, 0.50, '',
-        '从人形框顶部截取多少高度做分类：0.5 = 头+上半身。'),
     ],
   },
   {

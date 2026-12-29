@@ -657,12 +657,14 @@ inline Json algorithm_catalog() {
                                             p("keep_sec", "持续确认", "float", 5.0, "连续未戴多少秒后由蓝框变红框"),
                                             p("repeat_sec", "上报间隔", "float", 30.0, "0 = 每个目标只报一次"),
                                             p("crop_ratio", "裁剪比例", "float", 0.7, "从人形框顶部截取的高度比例；低于阈值再用整人框判一次取最大")})}});
+    // 2026-12-29 (iteration 137): 对齐 aibox-model-web v0.5.1 —— 反光衣固定整人框
+    // （不做顶部裁剪），因此本算法目录没有 crop_ratio 参数。
     algs.push_back({{"code", "vest"}, {"name", "反光衣检测"},
                     {"model", "helmet"}, {"target", "未穿反光衣"},
                     {"params", Json::array({p("conf_thresh", "置信度", "float", 0.3, "人形基座置信度"),
                                             p("nms_thresh", "NMS", "float", 0.7, "NMS 阈值"),
                                             p("exceed_num", "触发人数", "int", 1, "未穿反光衣人数"),
-                                            p("attr_thresh", "告警阈值", "float", 0.7, "未穿阈值（对齐 aibox-model-web 默认 0.7；alpha=1/255 下未穿 0.88~0.92、穿 0.09~0.15）")})}});
+                                            p("attr_thresh", "告警阈值", "float", 0.7, "未穿阈值（整人框分类，不做顶部裁剪；对齐 aibox-model-web 默认 0.7；alpha=1/255 下未穿 0.88~0.92、穿 0.09~0.15）")})}});
     algs.push_back({{"code", "smoking_call"}, {"name", "抽烟打电话检测"},
                     {"model", "behavior"}, {"target", "抽烟/打电话"},
                     {"params", Json::array({p("conf_thresh", "置信度", "float", 0.4, "生产默认 0.4"),

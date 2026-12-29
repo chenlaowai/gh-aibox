@@ -495,7 +495,7 @@ struct ModelConfig {
     float people_conf = 0.3f;      // threshold_for_people
     bool people_deep = false;      // enable_people_deep_mode
     // UI 对齐 test/aibox-model-web 后新增的可调参数（由任务 valueConfig 下发）。
-    float crop_ratio = 0.0f;       // vest/helmet: 人形框顶部裁剪比例
+    float crop_ratio = 0.0f;       // helmet: 人形框顶部裁剪比例（vest 固定整人框，忽略该值）
     float crop_expand = 0.0f;      // helmet_v3: 人形框外扩倍数
     int max_crop_persons = 0;      // 每轮最多裁剪人数（0=默认/环境变量）
     int detect_interval_ms = 0;    // 检测间隔（0=默认/环境变量）

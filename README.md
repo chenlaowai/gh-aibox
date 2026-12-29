@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 136
+iteration: 137
 updated: 2026-12-29
 commit: -
 -->
@@ -10,6 +10,7 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-29 反光衣算法对齐平台 v0.5.1：整人框裁剪（九十七，v1.4.86）**：演示平台 `aibox-model-web` 迭代 30 / v0.5.1 经 RE 实证，生产 `PeopleAttributeMethod::boxesCropPolicy` 位 5（反光衣）直接拷贝源人形框、不做顶部裁剪，并移除了反光衣的 `crop_ratio` 参数。我方 C++ 新增 `effective_attr_crop_ratio`：`vest` 固定 `1.0`（忽略旧任务/DB 的 `crop_ratio=0.5`），旧安全帽仍默认顶部 70% + 整人框回退；Web 阈值配置/任务编辑反光衣卡片去掉“裁剪比例”（仅保留未穿阈值/NMS/触发人数/持续确认/上报间隔 5 项）并改为整人框说明。已构建部署 `aidetect:v1.4.86`（25 `9c7a8a36a847`、68 `5aba41d10836`，旧容器 `aidetect_prev` v1.4.81 保留回滚）与前端（备份 `dist.bak_iter99_20261229_233801/233827`）。验证：两盒启动日志 `vest crop=1.000000(whole-person)`、任务 reconcile `started=21/18 failed=0`、AI/API 401 与 Web 200；Playwright 阈值页反光衣卡片无 `crop_ratio`、无页面错误。详见 PROGRESS 迭代 137 / ADR-163 / KI-097。
 - **2026-12-29 通道“监控编码”改为生产相机编号（九十六，v1.4.85）**：接收端要求 `media.mediaName` 等于设备码，生产盒子“相机编号”即 `MediaName`；我方原 `tb_channel.code`（监控编码）是内部编号。已统一：`tb_channel.code` 改为相机编号（= 平台设备码/接收端 `tb_video_device.code`），`AlarmReportingWorker` 直接取 `channel.Code` 作为 `Media.MediaName`，不再按地址推导；前端通道管理列标题/新增编辑抽屉/校验文案全部改为“相机编号”。两盒各 84 个通道按 ISC cameraIndexCode、gcloud code、RTSP `/live` 设备码迁移 29 个（25 个无平台码的 RTSP/本地 MP4 保留原 code），3 组一机多通道共享相机编号，移除了后端 code 唯一性校验（保留名称唯一）。已完成 DB 备份（`data.db.bak_cameranumber_20261229_25/68`）与迁移（dry-run changes=0）；部署 API v7（25 `d1eb158f8f88`/68 `a495a8b04cdd`，回滚 `aibox-api:pre_cameranumber_20261229`）与 Web；两盒 Playwright 验证 UI 显示“相机编号”；25 mock 验证上报 JSON `Media.MediaName=f72a1af7a1b843bda1435f7f5611e80f`（=25K 相机编号）且视频上传/告警上报成功。68 用户配置未动（ServiceUpload 与测试_1 上报地址保留）。AI C++ 不依赖该字段，镜像仍 v1.4.81。详见 PROGRESS 迭代 136 / ADR-162 / KI-096。
 - **2026-12-29 修复测试_1告警上报失败（九十五，v1.4.84）**：68 上测试_1的最新告警（15:09:44，人员聚集）显示上传失败：日志显示视频上传成功（videoId `ff21cfa2-...`），随后告警上报被接收端返回 `code=500`。根因：测试_1 是本地转流 RTSP `rtsp://10.10.206.107:8554/live/11000000021322002057_0`，通道内部 code 为 `sdvfsffvs5c4s65c1s6c1`，旧逻辑把它当 `media.mediaName`，而平台设备码是路径中的 `11000000021322002057`（对应 gcloud 通道“集团压测18”）。已修复 `ResolveMediaName`：RTSP `/live/<设备码>_<流号>` 取路径设备码，并部署 API v6 两盒（25 `af5bc0913541`、68 `a66b7b772be3`；回滚 `aibox-api:pre_testmedia_20261229`）。验证：原失败告警重试后 `report_status=1`，15:33:10 新告警也上传+上报成功；68 用户设置的 `ServiceUpload` 与 测试_1 上报地址保持未清理。未改 AI 镜像（仍 v1.4.81）。详见 PROGRESS 迭代 135 / ADR-161 / KI-095。
 - **2026-12-29 任务上报地址改为选填（九十四，API/Web）**：任务配置“上报地址”不再必填，留空时告警只入库并在告警预览展示，不做外部上报；非空时仍校验 http(s) URL。`.NET AlarmReportingWorker` 增加保护：任务当前上报地址为空时跳过该任务待上报告警并清掉告警行旧地址（不改状态），有效上报地址改用任务当前 `report_address`。已构建部署两盒 Web/API（Web 备份 `dist.bak_iter99_20261229_145326/145327`；API latest v5：25 `bd476ed12707`、68 `33967bc66ab8`；回滚 `aibox-api:pre_optionalreport_20261229`）。Playwright 25/68 与 25 mock 验证通过；未改 AI 镜像（仍 v1.4.81）。详见 PROGRESS 迭代 134 / ADR-160。
@@ -171,6 +172,7 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-29 反光衣算法对齐平台 v0.5.1：整人框裁剪（九十七，v1.4.86）**：演示平台 `aibox-model-web` 迭代 30 / v0.5.1 经 RE 实证，生产 `PeopleAttributeMethod::boxesCropPolicy` 位 5（反光衣）直接拷贝源人形框、不做顶部裁剪，并移除了反光衣的 `crop_ratio` 参数。我方 C++ 新增 `effective_attr_crop_ratio`：`vest` 固定 `1.0`（忽略旧任务/DB 的 `crop_ratio=0.5`），旧安全帽仍默认顶部 70% + 整人框回退；Web 阈值配置/任务编辑反光衣卡片去掉“裁剪比例”（仅保留未穿阈值/NMS/触发人数/持续确认/上报间隔 5 项）并改为整人框说明。已构建部署 `aidetect:v1.4.86`（25 `9c7a8a36a847`、68 `5aba41d10836`，旧容器 `aidetect_prev` v1.4.81 保留回滚）与前端（备份 `dist.bak_iter99_20261229_233801/233827`）。验证：两盒启动日志 `vest crop=1.000000(whole-person)`、任务 reconcile `started=21/18 failed=0`、AI/API 401 与 Web 200；Playwright 阈值页反光衣卡片无 `crop_ratio`、无页面错误。详见 PROGRESS 迭代 137 / ADR-163 / KI-097。
 - **2026-12-29 通道“监控编码”改为生产相机编号（九十六，v1.4.85）**：接收端要求 `media.mediaName` 等于设备码，生产盒子“相机编号”即 `MediaName`；我方原 `tb_channel.code`（监控编码）是内部编号。已统一：`tb_channel.code` 改为相机编号（= 平台设备码/接收端 `tb_video_device.code`），`AlarmReportingWorker` 直接取 `channel.Code` 作为 `Media.MediaName`，不再按地址推导；前端通道管理列标题/新增编辑抽屉/校验文案全部改为“相机编号”。两盒各 84 个通道按 ISC cameraIndexCode、gcloud code、RTSP `/live` 设备码迁移 29 个（25 个无平台码的 RTSP/本地 MP4 保留原 code），3 组一机多通道共享相机编号，移除了后端 code 唯一性校验（保留名称唯一）。已完成 DB 备份（`data.db.bak_cameranumber_20261229_25/68`）与迁移（dry-run changes=0）；部署 API v7（25 `d1eb158f8f88`/68 `a495a8b04cdd`，回滚 `aibox-api:pre_cameranumber_20261229`）与 Web；两盒 Playwright 验证 UI 显示“相机编号”；25 mock 验证上报 JSON `Media.MediaName=f72a1af7a1b843bda1435f7f5611e80f`（=25K 相机编号）且视频上传/告警上报成功。68 用户配置未动（ServiceUpload 与测试_1 上报地址保留）。AI C++ 不依赖该字段，镜像仍 v1.4.81。详见 PROGRESS 迭代 136 / ADR-162 / KI-096。
 - **2026-12-29 修复测试_1告警上报失败（九十五，v1.4.84）**：68 上测试_1的最新告警（15:09:44，人员聚集）显示上传失败：日志显示视频上传成功（videoId `ff21cfa2-...`），随后告警上报被接收端返回 `code=500`。根因：测试_1 是本地转流 RTSP `rtsp://10.10.206.107:8554/live/11000000021322002057_0`，通道内部 code 为 `sdvfsffvs5c4s65c1s6c1`，旧逻辑把它当 `media.mediaName`，而平台设备码是路径中的 `11000000021322002057`（对应 gcloud 通道“集团压测18”）。已修复 `ResolveMediaName`：RTSP `/live/<设备码>_<流号>` 取路径设备码，并部署 API v6 两盒（25 `af5bc0913541`、68 `a66b7b772be3`；回滚 `aibox-api:pre_testmedia_20261229`）。验证：原失败告警重试后 `report_status=1`，15:33:10 新告警也上传+上报成功；68 用户设置的 `ServiceUpload` 与 测试_1 上报地址保持未清理。未改 AI 镜像（仍 v1.4.81）。详见 PROGRESS 迭代 135 / ADR-161 / KI-095。
 - **2026-12-29 任务上报地址改为选填（九十四，API/Web）**：任务配置“上报地址”不再必填，留空时告警只入库并在告警预览展示，不做外部上报；非空时仍校验 http(s) URL。`.NET AlarmReportingWorker` 增加保护：任务当前上报地址为空时跳过该任务待上报告警并清掉告警行旧地址（不改状态），有效上报地址改用任务当前 `report_address`。已构建部署两盒 Web/API（Web 备份 `dist.bak_iter99_20261229_145326/145327`；API latest v5：25 `bd476ed12707`、68 `33967bc66ab8`；回滚 `aibox-api:pre_optionalreport_20261229`）。Playwright 25/68 与 25 mock 验证通过；未改 AI 镜像（仍 v1.4.81）。详见 PROGRESS 迭代 134 / ADR-160。
@@ -294,8 +296,7 @@ commit: -
 ## 下一步
 
 - **告警上报正式启用（2026-12-29 起）**：真值测试完成后两盒 `tb_task.report_address` 与参数 `ServiceUpload` 均已清空；任务配置“上报地址”已改为选填，留空时只记录告警、不上报，正式启用时在任务配置填真实上报地址、参数配置填“文件服务器 HTTP 地址”。当前仅 mapped 的类型码可用（NoHelmet/NoVest/Smoking/Calling/Playing/PeopleGather/BoatNoLifeJacket/NoSuit）；非 ISC/gcloud 通道的 `mediaName` 回退 `tb_channel.code`，若接收端设备表不匹配会失败并按 `AlarmReportRetryIntervalSeconds` 重试；旧 pending 告警若 `report_address` 为空不会上报。
-- **反光衣识别误判复核**：该告警画面里人员像是穿着荧光背心、且紧贴画面下边缘只露上半身，检测框 1035,580,1179,719；
-  基座 people 置信度 0.816 刚过 0.8 阈值；“未穿反光衣”的结果建议用该场景样本复核（模型精度问题，与本次时序 bug 不同）。
+- **反光衣整人框基线复核（2026-12-29 v1.4.86 起）**：参考平台已把反光衣改为整人框（去掉 crop_ratio）；现场若出现漏报/误报，先确认 AI 启动日志 `vest crop=1.000000(whole-person)`，再用该场景样本复核（旧“上半身 50%”基线已过时；旧 crop_ratio DB/任务值忽略）。
 - **dmabuf 增长/偶发整机重启（KI-059/KI-060/KI-091）**：当前靠“dmabuf>1350 空闲时进程回收 + 宿主 watchdog（失败 3 次 restart、
   仍失败 sysrq-b）”兜底；若 25 再次出现预览转圈，先看 `docker ps -a` 的 aidetect 是否 Exited、`/var/log/aidetect-watchdog.log` 与
   `docker logs aidetect | grep -E 'resource:|recycle'`。可考虑夜间低峰定时重启 AI 或继续定位解码器 dmabuf 泄漏（需评估任务中断）。
@@ -876,8 +877,7 @@ commit: -
 ## 下一步
 
 - **告警上报正式启用（2026-12-29 起）**：真值测试完成后两盒 `tb_task.report_address` 与参数 `ServiceUpload` 均已清空；任务配置“上报地址”已改为选填，留空时只记录告警、不上报，正式启用时在任务配置填真实上报地址、参数配置填“文件服务器 HTTP 地址”。当前仅 mapped 的类型码可用（NoHelmet/NoVest/Smoking/Calling/Playing/PeopleGather/BoatNoLifeJacket/NoSuit）；非 ISC/gcloud 通道的 `mediaName` 回退 `tb_channel.code`，若接收端设备表不匹配会失败并按 `AlarmReportRetryIntervalSeconds` 重试；旧 pending 告警若 `report_address` 为空不会上报。
-- **反光衣识别误判复核**：该告警画面里人员像是穿着荧光背心、且紧贴画面下边缘只露上半身，检测框 1035,580,1179,719；
-  基座 people 置信度 0.816 刚过 0.8 阈值；“未穿反光衣”的结果建议用该场景样本复核（模型精度问题，与本次时序 bug 不同）。
+- **反光衣整人框基线复核（2026-12-29 v1.4.86 起）**：参考平台已把反光衣改为整人框（去掉 crop_ratio）；现场若出现漏报/误报，先确认 AI 启动日志 `vest crop=1.000000(whole-person)`，再用该场景样本复核（旧“上半身 50%”基线已过时；旧 crop_ratio DB/任务值忽略）。
 - **dmabuf 增长/偶发整机重启（KI-059/KI-060/KI-091）**：当前靠“dmabuf>1350 空闲时进程回收 + 宿主 watchdog（失败 3 次 restart、
   仍失败 sysrq-b）”兜底；若 25 再次出现预览转圈，先看 `docker ps -a` 的 aidetect 是否 Exited、`/var/log/aidetect-watchdog.log` 与
   `docker logs aidetect | grep -E 'resource:|recycle'`。可考虑夜间低峰定时重启 AI 或继续定位解码器 dmabuf 泄漏（需评估任务中断）。

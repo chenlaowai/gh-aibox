@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 136
+iteration: 137
 updated: 2026-12-29
 commit: -
 -->
@@ -2406,3 +2406,14 @@ commit: -
   4. 允许“一机多通道”共享同一相机编号：移除 `ChannelController` 对 `Code` 的唯一性校验（保留通道名称唯一），不新增 DB 唯一索引。迁移后 3 组重复属预期。
 - 代价/边界：25 个无平台设备码的 RTSP/本地 MP4 通道保留原内部编号，上报时 `MediaName` 等于原 code；若接收端无对应设备仍可能失败，需后续人工补平台码。新建/编辑通道必须填相机编号。历史 ADR-159/161 的地址推导规则仅作历史记录，不再在运行时使用。迁移前备份 `data.db.bak_cameranumber_20261229_25/68`。
 - 关联：ADR-159、ADR-160、ADR-161；FR-44；KI-096；CONVENTIONS。
+
+### ADR-163 反光衣裁剪统一为整人框（对齐 aibox-model-web v0.5.1）：vest 固定 crop_ratio=1.0，移除前端 crop_ratio 参数（v1.4.86，2026-12-29）
+
+- 背景：演示平台 `test/aibox-model-web` 迭代 30 / v0.5.1 依据生产 `libEdgeSystem.so` `PeopleAttributeMethod::boxesCropPolicy`（0x17f97d0）的 RE 结果：位 4（抽烟打电话）才做“整宽+上半 50%”，位 5（反光衣）走 0x17f98c0 直接拷贝源框 `cv::Rect`，整人框进 224×224 分类；平台 `detector._run_vest` 固定 `crop_ratio=1.0`，`algorithms.py` 的 `vest` 去掉 `crop_ratio` 参数，旧 `config.json` 字段被 `normalize_config` 丢弃。
+- 决定：
+  1. `src/task.hpp` 新增 `effective_attr_crop_ratio(spec_name, configured)`：`vest` 恒返回 `1.0f`（整人框，不做顶部裁剪），不读取 `rt->config.crop_ratio`；旧 `helmet` 保持默认 `0.70f` 顶部裁剪、低于阈值再用整人框回退；其它 AttrClassifier 仍默认 `0.50f`。启动日志改为打印有效裁剪并标记 `vest crop=1.000000(whole-person)`。
+  2. `web/src/constants/algoConfigCatalog.ts` 的 vest note/desc 改为整人框并去掉 `crop_ratio` 参数（AlgoConfigCards 只按目录参数生成 valueConfig；新保存任务不再带该 code）。`src/server.hpp` 的算法目录本来就无 vest `crop_ratio`，仅补充整人框说明；`src/model.hpp`/`src/common.hpp` 注释同步。
+  3. 不做 DB 迁移：两盒 `tb_algo_config` 中 vest `crop_ratio=0.5` 行（id `20a17df5-2685-41d0-ae62-a64a82a286b1`）和旧任务 `tb_task_algo.value_config` 里的 crop_ratio 保留但运行时忽略，等价于平台 `normalize_config` 丢弃旧 config 字段。旧 helmet 的 crop_ratio 行（`31a7164c-318e-482b-b8e7-2ef437f9ba97`，0.7）继续生效。
+  4. 两盒编译并部署 AI 镜像 `aidetect:v1.4.86`（25 `9c7a8a36a847`、68 `5aba41d10836`），前端同步重构建部署；旧容器 `aidetect_prev`（v1.4.81，restart=no）与旧镜像保留回滚。
+- 代价/边界：旧 `crop_ratio` DB/任务值会继续被 API 返回给旧客户端，但 UI 不再展示、vest 运行时忽略；`vest` 始终整人框，不能再按任务调整裁剪比例（与平台 v0.5.1 一致）；旧 helmet 行为不变。本决定取代 ADR-101 的“反光衣上半身 50% 裁剪”和旧前端 vest crop_ratio 参数口径，恢复 ADR-099 的整框裁剪语义；与 ADR-103（口径以平台为准）、ADR-104（前端参数目录）一致。
+- 关联：ADR-099、ADR-101、ADR-103、ADR-104；FR-45；KI-097；`docs/ALGORITHM_PARITY.md` §2.2/§6。

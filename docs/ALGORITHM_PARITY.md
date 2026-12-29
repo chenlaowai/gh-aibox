@@ -2,7 +2,7 @@
 
 > 本文只记录从生产盒子逆向出的算法调用/前后处理逻辑，以及 206.25 当前实现
 > 的差异。生产盒子全程只读，未修改任何文件/配置。
-> 最后更新：2026-11-09（迭代 24）
+> 最后更新：2026-12-29（迭代 137）
 
 ## 1. 通用调度
 
@@ -57,13 +57,11 @@ Task::run -> gateway ffmpeg -> sail::Decoder
 
 - 模型：`helmet.bmodel`，input `1×3×224×224`，4 个分类头
 - 类别头：out0=反光衣、out1=安全帽
-- 生产裁剪：人形框顶部 30% → 224×224 → out0
+- 生产裁剪：**整人框（不做顶部裁剪）** → 224×224 → out0（2026-12-29 平台 v0.5.1 RE 实证：`libEdgeSystem.so` `PeopleAttributeMethod::boxesCropPolicy` 位 5 直接拷贝源框；旧“顶部 30%”记录已作废）
 - 阈值：`helmet_3cls_no_vest_threshold=0.7`
 - 持续/间隔：`helmet_3cls_no_vest_sec=5`、`..._alarm_sec=30`
-- 206.25：`AttrClassifier` + people 框顶部 30%；`vest_thresh`/`attr_thresh`；
-  `helmet_3cls_no_vest_*` 映射 keep/repeat。
-- 差异：people base 阈值/大分辨率模式未接；生产同一模型同时用于安全帽，
-  206.25 仍保留旧的 `helmet` 别名。
+- 206.25（v1.4.86 起）：`AttrClassifier` + people 整人框，`effective_attr_crop_ratio("vest", ...)` 固定 `1.0`（忽略旧任务/DB 的 crop_ratio）；`vest_thresh`/`attr_thresh` 映射；`helmet_3cls_no_vest_*` 映射 keep/repeat；alpha=1/255；无 48×96 最小裁剪。
+- 旧安全帽（helmet）不受影响：仍默认顶部 70%，低于阈值再用整人框取最大。
 
 ### 2.3 安全帽检测（旧 4 类，minor 195 之前/兼容）
 
@@ -176,7 +174,7 @@ get_boxes_from_any_detection(...)
 | 算法 | 模型/输入 | 预处理 | 裁剪 | 阈值/逻辑 | 画框 |
 |---|---|---|---|---|---|
 | people / people_big | 640×384 / 832×480，obj_only | alpha 1/255 + CSC | deep 仅 `w<2500`（0.6 瓦片×4，NMS0.5）；1920~2499 再叠整帧；≥2500 用 people 整帧 | 单阈值 `threshold_for_people`；20×20、aspect0.12~1.6、h≤0.92H、w≤0.80W、area≤30%；最多 3/4 人裁剪 | 蓝人形框 |
-| vest | helmet.bmodel out0，224 | alpha **1/255** | 人形框顶部 50%（ch≥16，无 48×96 门槛） | out0 softmax class0 ≥ attr_thresh（默认 0.7） | 红/蓝人形框，`未穿反光衣` |
+| vest | helmet.bmodel out0，224 | alpha **1/255** | 整人框（固定 `crop_ratio=1.0`，不做顶部裁剪；无 48×96 门槛） | out0 softmax class0 ≥ attr_thresh（默认 0.7） | 红/蓝人形框，`未穿反光衣` |
 | helmet_v3 | minor_helmet 256 | alpha **1/255** | ①114% 外扩 ②头肩 x-18%w,y-8%h,1.36w×0.85h | 行=4box+3class，`s_no=q4`/`s_helmet=q5`(prop)；头框 IoU0.45 去重；归属窗 ±20%w/−35%..+10%h；未戴优先；0.5 戴帽 / 0.6 未戴；5s、≥2 hits | 人形框跟踪/告警，**模型头框**绘制（红/蓝，粗 3） |
 | helmet（旧） | helmet.bmodel out1，224 | alpha **1/255** | 顶部 70% → 不足再整人框取 max | out1 class0 ≥ 0.8 | 人形框，`未佩戴安全帽` |
 | smoking_call | behavior 256 | alpha 1.0 | 上半身 x-5%w,y-5%h,110%w×60%h | 5 类 prop；conf 0.4 过滤 → 每类 0.5 → 取最高；全局只留 score×√area 最大 1 个；抽烟 1s / 打电话 10s / 玩手机 10s | 人形框，`抽烟/打电话/玩手机` |
