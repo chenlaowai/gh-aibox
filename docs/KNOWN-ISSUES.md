@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 138
+iteration: 139
 updated: 2026-12-30
 commit: -
 -->
@@ -951,3 +951,15 @@ commit: -
 - 但任务运行期间 68 AI 持续日志 `gateway exited before video: [rtsp @ ...] method DESCRIBE failed: 500 Internal Server Error`，`gateway no video stream: rtsp://10.10.69.250:554/openUrl/rwaU3yo`，rtmp/rtsp 候选均失败。属 ISC 平台/摄像头源问题：需核实该摄像头在线状态、ISC 设备/码流或尝试其他 streamType；不是 API 任务启动失败问题（启动接口本身已返回成功）。
 - 旧失败记录保留在 `tb_task_logs`（08:50:14 / 08:50:53 / 08:51:09 的“启动失败”与 `log_msg` `请求失败: {"msg":"拉取任务配置失败: backend code 500","status":"error"}`）；修复后 08:58:34 已有“启动成功”、08:59:01“停止成功”。
 - 另：部署保留的 `appsettings.json`/`appsettings.Production.json` 仍含 `AITask:BaseUrl=http://10.10.206.25:9000/`，但 API 启动日志确认环境变量最后生效：25 为 25、68 为 68；若以后移除 `ProgramExtensions` 的 `.AddEnvironmentVariables()`，此问题会复发。
+- 2026-12-30 后续：该任务后来经 frame watchdog 恢复网关并有信号/告警；告警无视频是另一问题（watchdog 路径漏启编码包环，见 KI-099，v1.4.88 已修复）。
+
+### KI-099（已修复，v1.4.88）帧看门狗恢复网关绕过 start_recorder → 告警 no-video.mp4
+
+- 现象：68 “南航1期2地块-出入口(西)1-球机”（task `5eeb4ffa-72e7-4975-9ccc-2d8850171e8f`）09:29:38（vest、helmet_v3）与 09:39:48（vest）有告警事件，但 `tb_alarm.video_path=no-video.mp4`、`video_id=null`；告警图片/上报正常。
+- 根因：该任务 09:02 启动后 ISC 500，09:18:26 网关由 frame watchdog 拉起；正常 run_single 的 `start_recorder()` 被绕过，`recorder_` 为空。告警时 `alarm clip rc=5 ring=off multi=0 nodump=1` → `dump_in_worker` 二次打开一次性 ISC openUrl 返回 DESCRIBE 500（`/tmp/aidetect-dump.log`）→ no-video。
+- 修复（v1.4.88 `src/task.hpp`）：看门狗成功拉起网关后置原子标记，解码线程收到首个恢复帧时、处理告警前调用 `restart_recorder()`。验证：10:01:43 `alarm packet ring started`；10:03:53 vest `462e4d8b-3ed5-4441-a25f-a86d1c9ce76e` 视频 1,897,701B/13.36s，10:04:00 helmet_v3 `c380e959-30cf-43f7-b368-20d3efd5b888` 视频 1,469,858B/10.16s，均 `alarm clip rc=0 ring=on`，ffprobe H.264 1280×960 正常。旧 3 条历史 no-video 告警保留原状不回填。
+
+### KI-100（说明，2026-12-30）ISC previewURL 30 分钟缓存：网关失效后可能复用失效 openUrl（DESCRIBE 500）
+
+- `src/isc.hpp` 按 camera/protocol/streamType 缓存 `previewURL` 30 分钟（1800000ms）；缓存命中时不重新请求 ISC。2026-12-30 09:58 受控杀掉目标网关后，09:58–10:01 该任务持续 DESCRIBE 500；即使重启 AI 清掉本地缓存，ISC 仍短时返回同一 openUrl，约 3 分钟后 ISC 会话释放并返回新地址 `openUrl/J5bTJde`，10:01:43 恢复出帧。
+- 影响：网关异常断开/失效后，若 ISC 端仍占用旧会话，可能长时间无法重连（最长受缓存 TTL 30 分钟影响），表现为任务黑屏/无信号，但不属于告警视频录制逻辑。可重启 AI 清本地缓存并等待 ISC 会话释放，或后续在网关连续 500 时主动失效缓存/限速重新解析；本次未改 `IscResolver`。

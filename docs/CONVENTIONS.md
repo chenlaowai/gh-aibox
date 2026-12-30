@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 138
+iteration: 139
 updated: 2026-12-30
 commit: -
 -->
@@ -163,6 +163,7 @@ bash env/test_sail.sh
   （Windows 下 esbuild 清理系统 TEMP 可能被拦截），产物 `web/dist` 覆盖
   `.25:/data/transtation/nginx/project/aibox/dist`（先备份 `dist.bak_*`），刷新浏览器即生效，无需重启服务。
 - 告警视频：只用 `decoder.dump`（H.264/H.265），调用后必须继续读 post 秒；路径字符串必须用成员保存（见 KNOWN-ISSUES TRAP-010/011）。
+- 告警编码包环（2026-12-30 迭代 139 起）：正常网关启动、soft reconnect、帧看门狗恢复网关三条路径都必须确保 `AlarmRingRecorder` 运行。看门狗成功 `start_isc_gateway()`/`start_gateway()` 后置 `recorder_restart_pending_`，解码线程在首个恢复帧后、`process_frame` 前 `restart_recorder()`（`src/task.hpp`）。排查告警无视频先看 `alarm clip rc=... ring=on/off multi=... nodump=...`：ring=off 时 ISC 的 `dump_in_worker` 会二次打开一次性 previewURL，DESCRIBE 500 后写 `no-video.mp4`。另：`isc.hpp` previewURL 缓存 30 分钟，强杀/失效网关可能复用失效地址（KI-100）。
 - 合流：`bmcv.imdecode/resize/image_copy_to/imencode`；copy 前必须把 tile 格式转成 canvas 格式（TRAP-009）。
 - Compose：已安装 v2.29.7；`docker-compose.yml` 需要 `AIDETECT_JWT_SECRET` 环境变量。
 - 认证约定：AI **只验证**入站 JWT；出站调后端用 `create_jwt("admin")` 自己签；不实现 `/get_token`、`/refresh_token`。

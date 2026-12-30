@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 138
+iteration: 139
 updated: 2026-12-30
 commit: -
 -->
@@ -2428,3 +2428,14 @@ commit: -
   4. 两盒 API 重建为 `aibox-api:taskstartfix_20261230`（25 `19a885c66cf4`、68 `f1d7053590d1`），旧 v7 保留 `aibox-api:pre_taskstartfix_20261230`；前端同步重构建部署（备份 `dist.bak_iter99_20261230_085642/085643`）。未改 AI 镜像。
 - 代价/边界：环境变量现在对所有同名配置项都有最高优先级；这是多盒部署的正确语义。若未来有人移除 `.AddEnvironmentVariables()`，68 会再次回退到 appsettings 中的 25。25/68 的 `appsettings.json` 仍含 25 的旧值但不影响 AITask 地址。启动/停止实测成功，但该摄像头 ISC 源 `10.10.69.250:554/openUrl/rwaU3yo` 返回 DESCRIBE 500，属上游取流问题（KI-098），不是 API 路由问题。
 - 关联：ADR-158（API 部署与日志轮转）、KI-094（保留部署 appsettings）、KI-098；FR-46；`docs/CONVENTIONS.md`。
+
+### ADR-165 看门狗恢复网关后必须重建 AlarmRingRecorder；告警视频 ring=off 根因与修复（v1.4.88，2026-12-30）
+
+- 背景：68 的“南航1期2地块-出入口(西)1-球机”在 09:02 启动后因 ISC 长时间 500，09:18:26 才由 frame watchdog 线程拉起网关；而 `start_recorder()` 只在 `run_single` 的正常网关成功分支执行。看门狗路径绕过后 `recorder_` 一直为空，09:29:38 告警时 `alarm clip rc=5 ring=off multi=0 nodump=1`，`dump_in_worker` 重新打开一次性 ISC openUrl 又遇 DESCRIBE 500，最终 `video_path=no-video.mp4`（告警图片和上报正常）。
+- 决定：
+  1. 帧看门狗成功拉起网关后设置原子标记 `recorder_restart_pending_`；解码线程在 `decoder_->read` 返回成功帧后、调用 `finalize_video/process_frame` 之前消费标记并执行 `restart_recorder()`。无论 `recorder_` 是不存在（首次看门狗恢复）还是旧 ring 指向旧 UDP 端口，都会重建。
+  2. 正常网关启动的 `start_recorder()` 和 soft reconnect 的 `restart_recorder()` 保持不变；该修复不改变告警图片、检测、上报协议或 ISC 解析逻辑。
+  3. 两盒构建并部署 `aidetect:v1.4.88`（25 `d76903ad782a`、68 `1c33aee64080`），旧容器 `aidetect_prev` 保留 v1.4.86 回滚。API/Web/数据库未改。
+- 验证：68 目标任务恢复后 `alarm packet ring started`，10:03:53（vest）与 10:04:00（helmet_v3）新告警均 `alarm clip rc=0 ring=on`，数据库 `video_path` 指向真实 MP4 且 ffprobe 正常（1.90MB/13.36s、1.47MB/10.16s）；25 `reconcile started=21 failed=0`。历史 3 条 no-video 告警无法回填。
+- 代价/边界：看门狗每次成功恢复网关都会触发一次 recorder 重建（首个恢复帧之前完成）；该时刻之前的历史告警不会补视频。另发现 `IscResolver` 的 ISC previewURL 缓存 30 分钟（`isc.hpp`），网关被强杀后可能复用失效 openUrl 导致 DESCRIBE 500，需重启 AI 清缓存/等待 ISC 会话释放；该缓存问题作为 KI-100 登记，本次未改 `IscResolver`。
+- 关联：KI-098（启动 API 修复与 ISC 源）、KI-099（本问题已修复）、KI-100（ISC previewURL 缓存）；FR-47；`src/task.hpp`。

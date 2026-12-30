@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 138
+iteration: 139
 updated: 2026-12-30
 commit: -
 -->
@@ -81,6 +81,7 @@ commit: -
 | FR-44 | 通道“监控编码”改为与生产盒子相同逻辑的“相机编号”：`tb_channel.code` 保存平台相机编号/设备码，前端 UI 标签为“相机编号”，告警上报 `Media.MediaName` 直接取该相机编号 | AC-44: 两盒通道管理列表/新增抽屉显示“相机编号”且无“监控编码”；ISC/gcloud/RTSP转流通道的 code 等于平台设备码（如 25K `f72a1af7a1b843bda1435f7f5611e80f`、测试_1 `11000000021322002057`），无平台码通道保留原 code；25K mock 上报报文 `Media.MediaName` 等于通道相机编号且上报成功；一机多通道可共享相机编号 | 已完成（2026-12-29，v1.4.85；两盒 29 通道迁移 + Playwright + 25 mock + dry-run changes=0） |
 | FR-45 | 反光衣算法对齐演示平台 aibox-model-web v0.5.1：裁剪改为整人框（不做顶部裁剪），并去掉反光衣“裁剪比例”参数；旧安全帽逻辑不变 | AC-45: 两盒 C++ 启动日志对 vest 输出 `crop=1.000000(whole-person)`（旧任务/DB 的 crop_ratio=0.5 被忽略）；Web 阈值配置/任务编辑反光衣卡片无“裁剪比例”，仅 5 个参数；旧安全帽仍默认顶部 70% 并低于阈值再用整人框回退；两盒运行 `aidetect:v1.4.86`，任务 reconcile started=21/18 failed=0 | 已完成（2026-12-29，v1.4.86；两盒日志 + Playwright + DB/任务状态） |
 | FR-46 | 多盒部署时 API 的 AI 服务地址（AITask:BaseUrl）必须由本盒环境变量决定，任务启停请求必须发到本盒 AI；失败信息应展示真实服务端原因 | AC-46: 两盒 API 启动日志分别显示 `AITask:BaseUrl=http://10.10.206.25:9000/` 与 `http://10.10.206.68:9000/`；68 启动 `南航1期2地块-出入口(西)1-球机` 返回 200 且实际调用 `http://10.10.206.68:9000/task/start`，AI `task started`，DB status=1；停止后恢复 status=2；前端失败提示包含服务端 message | 已完成（2026-12-30，v1.4.87；68 实机启动/停止 + 两盒启动日志） |
+| FR-47 | 任务启动初期或运行中 ISC 网关由帧看门狗恢复后，后续告警仍必须带可用告警视频 | AC-47: 目标任务恢复后日志出现 `alarm packet ring started`；修复后新告警 `alarm clip rc=0 ring=on`，`tb_alarm.video_path` 指向真实 `.mp4` 且文件存在、ffprobe 可读（H.264 1280×960）；25/68 AI 健康、任务持续出帧 | 已完成（2026-12-30，v1.4.88；68 新告警 vest 13.36s/helmet_v3 10.16s，旧历史 no-video 不回溯） |
 
 ## 非目标（本轮仍未做）
 

@@ -674,6 +674,17 @@ public:
                                      : "start failed (upstream refused?), will retry") +
                                  " udp " + std::to_string(port_dec_) + "/" +
                                  std::to_string(port_rec_));
+                        // The watchdog path bypasses the normal gateway-start
+                        // path in run_single(), which is where start_recorder()
+                        // is called.  Without this flag an ISC gate that was
+                        // initially unreachable (e.g. repeated DESCRIBE 500)
+                        // and later recovered by the watchdog keeps ring=off:
+                        // alarms then fall back to the one-shot ISC openUrl,
+                        // which returns 500 on the second open and forces
+                        // no-video.mp4.  Ask the decode thread to rebuild the
+                        // recorder once it receives the first frame.
+                        if (ok)
+                            recorder_restart_pending_.store(true, std::memory_order_release);
                     }
                 }
             }
@@ -1340,6 +1351,9 @@ private:
                 }
                 sail::BMImage frame;
                 int ret = decoder_->read(handle, frame);
+                if (ret == 0 &&
+                    recorder_restart_pending_.exchange(false, std::memory_order_acq_rel))
+                    restart_recorder();
                 finalize_video(false);
                 if (ret != 0) {
                     ++fail_count;
@@ -7073,6 +7087,10 @@ private:
     std::string source_url_;
     std::string ring_dir_;
     std::unique_ptr<AlarmRingRecorder> recorder_;
+    // Set by the frame-watchdog thread when it had to start the gateway, so
+    // the decode thread rebuilds the alarm packet ring before processing the
+    // first recovered frame (see the watchdog block in start()).
+    std::atomic<bool> recorder_restart_pending_{false};
     std::atomic<int> pre_alarm_seconds_{5};
     std::atomic<int> post_alarm_seconds_{5};
     std::thread preview_thread_;
@@ -7246,7 +7264,6 @@ private:
     std::atomic<bool> font_ok_{false};
 };
 }  // namespace aidetect
-
 
 
 

@@ -1,10 +1,23 @@
 <!-- pm:meta
-iteration: 138
+iteration: 139
 updated: 2026-12-30
 commit: -
 -->
 
 # 迭代台账
+
+### 迭代 139 — 2026-12-30 — 时钟看门狗恢复网关漏启 AlarmRingRecorder → 南航任务告警视频 no-video.mp4（v1.4.88）
+
+- **现象**：68 上 `南航1期2地块-出入口(西)1-球机`（task `5eeb4ffa-72e7-4975-9ccc-2d8850171e8f`，channel `0f4d0f9a-6c94-4c77-bfbf-c08f523f7f27`）已有信号和告警（09:29:38 vest/helmet_v3、09:39:48 vest），但告警预览没有视频；`tb_alarm.video_path=no-video.mp4`、`video_id=null`，图片与告警上报本身正常。
+- **根因**：该任务 09:02 启动后 ISC 长时间 500，网关直到 09:18:26 才由帧看门狗线程拉起（`frame watchdog: gateway started to unblock decoder`）。正常 `run_single` 分支在网关成功后才调用 `start_recorder()`，看门狗路径绕过了它，`recorder_` 从未创建。09:29:38 告警日志 `alarm clip rc=5 ring=off multi=0 nodump=1` → `alarm video failed rc=5`；只能走 `dump_in_worker` 重新打开一次性 ISC openUrl（`/tmp/aidetect-dump.log`：`rtsp://10.10.69.250:554/openUrl/E9rEL3W` DESCRIBE 500）→ 写 `no-video.mp4`。同一时间窗另有 `集团压测任务_10` 08:36 告警 `ring=off rc=134`（源本身 504 离线），同类“看门狗恢复/源异常后未启动 ring”现象。
+- **修复（`src/task.hpp`）**：看门狗成功拉起网关后置原子标记 `recorder_restart_pending_`；解码线程在 `decoder_->read` 成功返回后、`finalize_video/process_frame` 之前消费该标记并 `restart_recorder()`。这样看门狗恢复（以及端口变化）后会重建本地 MPEG-TS 编码包环；正常网关路径的 `start_recorder()` 与现有 soft reconnect 的 `restart_recorder()` 不变。
+- **构建/部署**：两盒 `cmake --build build/aidetect` 成功并 `docker build -t aidetect:v1.4.88`：25 `d76903ad782a`（2.06GB）、68 `1c33aee64080`（2.28GB）；用 `switch_aidetect.sh v1.4.88` 切换并保留旧容器 `aidetect_prev`（v1.4.86，25 `9c7a8a36a847`/68 `5aba41d10836`）。AI 以外组件、Web、API、数据库配置未改。
+- **验证**：
+  - 68 目标任务在 AI 重启后 10:01:43 恢复：`gateway pid=161 udp 22012/22013`、`alarm packet ring started pre=5 post=5 keep=16s ring_mb=16`、`decoder opened shape=1,3,960,1280`，持续 `base run spec=people frame=1280x960`。
+  - 修复后新告警：10:03:53 vest `462e4d8b-3ed5-4441-a25f-a86d1c9ce76e` → `5eeb4ffa-.../vest/video/20261230_100353.mp4`（1,897,701B，H.264 1280×960，13.36s）；10:04:00 helmet_v3 `c380e959-30cf-43f7-b368-20d3efd5b888` → `.../helmet_v3/video/20261230_100400.mp4`（1,469,858B，H.264 1280×960，10.16s）。两告警日志均 `alarm clip rc=0 ring=on`，ffprobe 校验通过。
+  - 25 切换后 `task reconcile: started=21 failed=0`；68 重启后持续出帧。旧 09:29:38（2 条）与 09:39:48 的 3 条 no-video 告警为历史事件，已无法回填。
+  - 受控验证时杀掉目标 ffmpeg 网关后，ISC `previewURL` 30 分钟缓存仍复用失效 openUrl（DESCRIBE 500）；重启 AI 清本地缓存后 ISC 会话释放返回新地址 `openUrl/J5bTJde`，10:01:43 恢复。该缓存问题登记 KI-100，本次未改 `IscResolver`。
+- **回滚/注意**：两盒 `aidetect_prev`（v1.4.86）与对应镜像保留；回滚旧录像逻辑可切换回 v1.4.86。看门狗每次成功拉起网关都会请求解码线程重建 ring（首个恢复帧之前完成），该场景的前一条历史告警仍无视频。
 
 ### 迭代 138 — 2026-12-30 — 68 启动任务报“更新任务状态失败”：API 配置加载顺序让 AITask__BaseUrl 被 appsettings 覆盖指向 25 AI（v1.4.87）
 
