@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 137
-updated: 2026-12-29
+iteration: 138
+updated: 2026-12-30
 commit: -
 -->
 
@@ -944,3 +944,10 @@ commit: -
 - 旧安全帽（helmet）仍使用 crop_ratio（默认 0.70，顶部 70% 裁剪，低于阈值再用整人框回退）；阈值配置页整体仍会出现“裁剪比例”，属于旧安全帽卡片，不是反光衣。
 - 验证：两盒 AI 启动日志 `vest crop=1.000000(whole-person)`；阈值页反光衣卡片 5 个参数（`helmet_3cls_no_vest_threshold / nms_thresh / exceed_num / helmet_3cls_no_vest_sec / helmet_3cls_no_vest_alarm_sec`），无 crop_ratio；Playwright 无 pageerror/4xx。
 - 回滚：旧容器 `aidetect_prev`（`aidetect:v1.4.81`，restart=no，已停止）与旧镜像保留；新容器 `aidetect` 为 `aidetect:v1.4.86`。
+
+### KI-098（待处理，2026-12-30，v1.4.87）修复后“南航1期2地块-出入口(西)1-球机”启动成功但 ISC 取流返回 500
+
+- 任务 `5eeb4ffa-72e7-4975-9ccc-2d8850171e8f`（channel `0f4d0f9a-6c94-4c77-bfbf-c08f523f7f27`，ISC cameraIndexCode `de76ccee1f8649b09891c9810c536313`，streamType=0，protocol=rtmp）在 68 的启停 API 已修复：08:58:34 启动返回 200、AI `task started`（group=0 slot=6），08:59:01 停止恢复 status=2。
+- 但任务运行期间 68 AI 持续日志 `gateway exited before video: [rtsp @ ...] method DESCRIBE failed: 500 Internal Server Error`，`gateway no video stream: rtsp://10.10.69.250:554/openUrl/rwaU3yo`，rtmp/rtsp 候选均失败。属 ISC 平台/摄像头源问题：需核实该摄像头在线状态、ISC 设备/码流或尝试其他 streamType；不是 API 任务启动失败问题（启动接口本身已返回成功）。
+- 旧失败记录保留在 `tb_task_logs`（08:50:14 / 08:50:53 / 08:51:09 的“启动失败”与 `log_msg` `请求失败: {"msg":"拉取任务配置失败: backend code 500","status":"error"}`）；修复后 08:58:34 已有“启动成功”、08:59:01“停止成功”。
+- 另：部署保留的 `appsettings.json`/`appsettings.Production.json` 仍含 `AITask:BaseUrl=http://10.10.206.25:9000/`，但 API 启动日志确认环境变量最后生效：25 为 25、68 为 68；若以后移除 `ProgramExtensions` 的 `.AddEnvironmentVariables()`，此问题会复发。

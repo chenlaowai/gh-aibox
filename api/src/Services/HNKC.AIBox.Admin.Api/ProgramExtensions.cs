@@ -29,11 +29,20 @@ namespace HNKC.AIBox.Services.Admin.Api
         /// <param name="builder"></param>
         public static void AddProgramExtensions(this WebApplicationBuilder builder)
         {
+            // WebApplication.CreateBuilder already registered environment
+            // variables before this method runs.  JSON files added here would
+            // otherwise shadow per-box env overrides such as AITask__BaseUrl
+            // (deploy_aibox_api.sh sets it from the target box IP) with a
+            // deployment-preserved appsettings default.  Re-add the environment
+            // provider last so env always wins.
             builder.Configuration
                 .AddJsonFile("appsettings.json")
                 .AddJsonFile(
                     $"appsettings.{(Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER") == "true" ? "Docker" : "Development")}.json",
-                    optional: true);
+                    optional: true)
+                .AddEnvironmentVariables();
+            var resolvedAiBaseUrl = builder.Configuration["AITask:BaseUrl"];
+            Console.WriteLine($"[startup] AITask:BaseUrl={resolvedAiBaseUrl}");
             builder.AddControllers();
             builder.AddJwtService();
             builder.AddSqlSugar();

@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 137
-updated: 2026-12-29
+iteration: 138
+updated: 2026-12-30
 commit: -
 -->
 
@@ -2417,3 +2417,14 @@ commit: -
   4. 两盒编译并部署 AI 镜像 `aidetect:v1.4.86`（25 `9c7a8a36a847`、68 `5aba41d10836`），前端同步重构建部署；旧容器 `aidetect_prev`（v1.4.81，restart=no）与旧镜像保留回滚。
 - 代价/边界：旧 `crop_ratio` DB/任务值会继续被 API 返回给旧客户端，但 UI 不再展示、vest 运行时忽略；`vest` 始终整人框，不能再按任务调整裁剪比例（与平台 v0.5.1 一致）；旧 helmet 行为不变。本决定取代 ADR-101 的“反光衣上半身 50% 裁剪”和旧前端 vest crop_ratio 参数口径，恢复 ADR-099 的整框裁剪语义；与 ADR-103（口径以平台为准）、ADR-104（前端参数目录）一致。
 - 关联：ADR-099、ADR-101、ADR-103、ADR-104；FR-45；KI-097；`docs/ALGORITHM_PARITY.md` §2.2/§6。
+
+### ADR-164 API 配置加载顺序：环境变量必须在部署 JSON 之后生效；AITask:BaseUrl 指向本盒 AI（v1.4.87，2026-12-30）
+
+- 背景：206.68 启动新任务“南航1期2地块-出入口(西)1-球机”报“更新任务状态失败”。68 API 容器 env `AITask__BaseUrl=http://10.10.206.68:9000/`，但 `ProgramExtensions.AddProgramExtensions` 在 `WebApplication.CreateBuilder` 已注册环境变量之后又加载部署保留的 `appsettings.json`/`appsettings.Production.json`（内含 `AITask:BaseUrl=http://10.10.206.25:9000/`），JSON provider 最后生效，导致任务启停实际请求 25 AI。25 AI 的 `AIDETECT_CONFIG_BASE=http://10.10.206.25`，回 25 数据库拉不到只在 68 的新任务，25 API 抛“任务不存在”500，AI 返回“拉取任务配置失败: backend code 500”；前端又只显示通用“更新任务状态失败”。
+- 决定：
+  1. `ProgramExtensions.AddProgramExtensions` 在 `AddJsonFile(...)` 之后重新 `.AddEnvironmentVariables()`，使部署脚本注入的 `AITask__BaseUrl=http://<盒子IP>:9000/` 等环境变量拥有最高优先级；启动时打印 `[startup] AITask:BaseUrl=...` 便于核对。
+  2. 继续保留旧镜像的部署定制 `appsettings*.json`（数据库路径等，见 KI-094），不把它们改成硬编码单个盒子 IP；每盒差异统一走部署 env。
+  3. 前端任务启停失败时读取 `error.data.message` / `error.message` 显示服务端真实错误，只有取不到详情时才回退为“更新任务状态失败”。
+  4. 两盒 API 重建为 `aibox-api:taskstartfix_20261230`（25 `19a885c66cf4`、68 `f1d7053590d1`），旧 v7 保留 `aibox-api:pre_taskstartfix_20261230`；前端同步重构建部署（备份 `dist.bak_iter99_20261230_085642/085643`）。未改 AI 镜像。
+- 代价/边界：环境变量现在对所有同名配置项都有最高优先级；这是多盒部署的正确语义。若未来有人移除 `.AddEnvironmentVariables()`，68 会再次回退到 appsettings 中的 25。25/68 的 `appsettings.json` 仍含 25 的旧值但不影响 AITask 地址。启动/停止实测成功，但该摄像头 ISC 源 `10.10.69.250:554/openUrl/rwaU3yo` 返回 DESCRIBE 500，属上游取流问题（KI-098），不是 API 路由问题。
+- 关联：ADR-158（API 部署与日志轮转）、KI-094（保留部署 appsettings）、KI-098；FR-46；`docs/CONVENTIONS.md`。

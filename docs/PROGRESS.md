@@ -1,10 +1,28 @@
 <!-- pm:meta
-iteration: 137
-updated: 2026-12-29
+iteration: 138
+updated: 2026-12-30
 commit: -
 -->
 
 # 迭代台账
+
+### 迭代 138 — 2026-12-30 — 68 启动任务报“更新任务状态失败”：API 配置加载顺序让 AITask__BaseUrl 被 appsettings 覆盖指向 25 AI（v1.4.87）
+
+- **现象**：206.68 启动 `南航1期2地块-出入口(西)1-球机`（task id `5eeb4ffa-72e7-4975-9ccc-2d8850171e8f`，channel `0f4d0f9a-6c94-4c77-bfbf-c08f523f7f27`，ISC cameraIndexCode `de76ccee1f8649b09891c9810c536313`，08:49 新建）连续 3 次报“更新任务状态失败”；`tb_task_logs` 记录 `请求失败: {"msg":"拉取任务配置失败: backend code 500","status":"error"}`（08:50:14 / 08:50:53 / 08:51:09）。
+- **根因**：68 API 容器 env 为 `AITask__BaseUrl=http://10.10.206.68:9000/`，但镜像/部署保留的 `/app/appsettings.json` 与 `appsettings.Production.json` 均写 `AITask:BaseUrl=http://10.10.206.25:9000/`。`ProgramExtensions.AddProgramExtensions` 在 `WebApplication.CreateBuilder` 已加载环境变量之后又 `AddJsonFile("appsettings.json")` 等，JSON provider 最后生效，覆盖了环境变量，实际请求 `POST http://10.10.206.25:9000/task/start`。25 AI 的 `AIDETECT_CONFIG_BASE=http://10.10.206.25`，按 taskId 回 25 API 拉 `api/AI/TaskAlgoConfigDetail`，该新任务只存在于 68，25 API 抛“任务不存在”并返回 code 500；25 AI 转成“拉取任务配置失败: backend code 500”。前端 `updateTaskStatus` catch 只显示固定“更新任务状态失败”，未透出服务端详情。
+- **修复**：
+  - `api/src/Services/HNKC.AIBox.Admin.Api/ProgramExtensions.cs`：在 AddJsonFile 之后重新 `.AddEnvironmentVariables()`，保证 `AITask__BaseUrl` 等每盒环境变量最高优先级；启动打印 `[startup] AITask:BaseUrl=...`。
+  - `web/src/views/bi/task-management/Index.vue`：启停失败分支优先读取 `error.data.message`（兼容 HTTP 错误的 `error.message`），显示真实服务端原因；catch 同样带详情。
+  - 未改 AI 镜像（保持 `aidetect:v1.4.86`）、数据库或任务配置。
+- **构建/部署**：
+  - 25 上用 .NET SDK 容器发布，按旧镜像配置保留方式构建 `aibox-api:taskstartfix_20261230`（25 `19a885c66cf4`）；把 publish 包传到 68 构建同版本镜像（68 `f1d7053590d1`）。
+  - 两盒先 `docker tag aibox-api:latest aibox-api:pre_taskstartfix_20261230`（回滚 v7：25 `d1eb158f8f88` / 68 `a495a8b04cdd`），新镜像 tag latest 后执行 `deploy_aibox_api.sh <IP>`（保留 log-opt 与挂载，注入 `AITask__BaseUrl=http://<IP>:9000/`）；Web 重新构建部署两盒（备份 `dist.bak_iter99_20261230_085642`(25) / `085643`(68)）。
+- **验证**：
+  - API 启动日志：25 `[startup] AITask:BaseUrl=http://10.10.206.25:9000/`；68 `[startup] AITask:BaseUrl=http://10.10.206.68:9000/`；两盒 API 401、Web 200、AI 401 正常。
+  - 68 实测：`PATCH /api/Task/UpdateTaskStatus/5eeb4ffa-.../1` 返回 `{"code":200,"message":"调用成功","data":null,"isSuccess":true}`；API 日志 `POST http://10.10.206.68:9000/task/start` + `启动任务成功：调用的地址为：http://10.10.206.68:9000/task/start`；68 AI 日志 `5eeb4ffa... task started group=0 slot=6`，DB `status=1`，`tb_task_logs` 新增“启动成功”（08:58:34）。随后 `.../2` 返回 200，API `POST http://10.10.206.68:9000/task/stop`、日志 `task stopped`，DB 恢复 `status=2`，`tb_task_logs` 新增“停止成功”（08:59:01）。
+  - 最终任务状态：25 保持 `1:21 / 2:61`；68 测试前已有部分任务被停止，最终 `1:6 / 2:77`，目标任务 `status=2`（恢复停止）；AI/API/Web 容器均正常。
+  - 额外发现：启动成功后 68 AI 日志对该任务持续报 `gateway exited before video: [rtsp @ ...] method DESCRIBE failed: 500 Internal Server Error`，ISC 返回的 `rtsp://10.10.69.250:554/openUrl/rwaU3yo`（cameraIndexCode `de76ccee...`、streamType=0）rtmp/rtsp 候选均失败；这是上游/摄像头取流问题，与本次 API 路由修复无关，见 KI-098。
+- **注意**：`appsettings.json`/Production 中 `AITask:BaseUrl` 仍为 25（部署镜像保留的旧配置），但 env 现在最后加载、实际以各盒 IP 为准；不要移除 `.AddEnvironmentVariables()`。两盒 `pre_taskstartfix_20261230` 镜像可回滚。
 
 ### 迭代 137 — 2026-12-29 — 反光衣算法对齐演示平台 v0.5.1：去掉顶部裁剪比例，改为整人框（v1.4.86）
 

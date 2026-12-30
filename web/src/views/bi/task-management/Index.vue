@@ -268,15 +268,16 @@ async function updateTaskStatus(row: API.GetTaskPageResult, status: TaskStatus) 
       status,
     })
     if (error || !r1?.isSuccess) {
-      window.$message.error(r1?.message || error?.message || '更新任务状态失败')
+      window.$message.error(r1?.message || error?.data?.message || error?.message || '更新任务状态失败')
       return
     }
     getList()
     window.$message.success(status === TaskStatus.Running ? '启动成功' : '停止成功')
   }
-  catch (error) {
+  catch (error: any) {
     console.error('更新任务状态失败:', error)
-    window.$message.error('更新任务状态失败')
+    const detail = error?.data?.message || error?.response?.data?.message || error?.message
+    window.$message.error(detail ? `更新任务状态失败：${detail}` : '更新任务状态失败')
   }
   finally {
     endLoading()
