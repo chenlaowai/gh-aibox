@@ -1,4 +1,4 @@
-﻿using HNKC.AIBox.Exceptions;
+using HNKC.AIBox.Exceptions;
 using HNKC.AIBox.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -28,8 +28,13 @@ namespace HNKC.AIBox.Web
             }
             switch (context.Exception)
             {
-                case ResultMessageException:
-                    context.Result = new OkObjectResult(Result.Fail("服务器错误,请重试."));
+                case ResultMessageException resultMessageException:
+                    // 业务校验类异常携带的就是要展示给操作员的原因（如“通道名称已存在”），
+                    // 原样返回；只有异常没有消息时才退回通用提示。
+                    context.Result = new OkObjectResult(Result.Fail(
+                        string.IsNullOrWhiteSpace(resultMessageException.Message)
+                            ? "服务器错误,请重试."
+                            : resultMessageException.Message));
                     context.HttpContext.Response.StatusCode = (int)HttpStatusCode.OK;
                     context.ExceptionHandled = true;
                     break;

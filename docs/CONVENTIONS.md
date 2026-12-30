@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 139
+iteration: 140
 updated: 2026-12-30
 commit: -
 -->
@@ -37,6 +37,7 @@ commit: -
 - `tb_alarm.video_id` 保存 `UploadVideo` 返回的 `VideoId`；视频上传成功后立即持久化，告警上报失败重试时复用，不要每次重试重复上传视频。自 2026-12-29 迭代 136（v1.4.85）起，通道 `tb_channel.code` 语义为“相机编号”（等同生产 `MediaName` / 接收端 `tb_video_device.code`），`AlarmReportingWorker.ResolveMediaName` 直接使用 `channel.Code`，不再按地址推导；通道管理 UI 标签“相机编号”。一机多通道可共享相机编号（无唯一校验）。迁移工具 `tools/migrate_channel_camera_numbers.py`（默认 dry-run，`--apply` 才写库；ISC cameraIndexCode / gcloud code / RTSP `/live` 设备码，其它保留原 code）。详见 ADR-162/KI-096。
 - 重建 `aibox-api` 镜像（2026-12-29 起）：必须以上一版 `aibox-api:latest` 为基底覆盖 `dotnet publish` 产物，并保留旧镜像里的 `appsettings.json`/`appsettings.Production.json`/`web.config`/`Docs`（旧镜像的 `appsettings.json` 含 `Data Source=./Docs/data.db` 等部署定制配置；直接 `COPY . /app/` 会把仓库里的 appsettings 覆盖过去，导致 `SQLite Error 14: unable to open database file`，见 KI-094）。重建前 `docker tag aibox-api:latest aibox-api:pre_...` 留回滚；重建容器仍必须带 `--log-opt max-size=100m --log-opt max-file=3`（KI-061）。
 - aibox-api 配置加载顺序（2026-12-30 起）：`ProgramExtensions.AddProgramExtensions` 在 `WebApplication.CreateBuilder` 默认配置之后会加载 `appsettings.json` 及 Docker/Development JSON，必须在其后重新 `.AddEnvironmentVariables()`，确保部署脚本注入的 `AITask__BaseUrl=http://<盒子IP>:9000/` 等环境变量覆盖镜像内保留的旧 appsettings（旧文件可能写死 25）。启动日志会打印 `[startup] AITask:BaseUrl=...`；改动配置加载代码时不要移除最后的 `.AddEnvironmentVariables()`。
+- 业务校验提示（2026-12-30 起）：控制器/服务用 `throw new ResultMessageException("给操作员看的原因")`；`HttpGlobalExceptionFilter` 原样返回该 message（HTTP 200 + code 500），不得再替换成通用文案。通道名称必须唯一（排除自身，提示带名称）；相机编号 code 允许一机多通道重复。前端统一由 axios 拦截器显示服务端 `message`，页面不得用固定“失败，请重试”覆盖；业务失败不要静默改名/换名重试；全局提示只对 1 秒内相同文案去重。
 ## 技术栈与版本
 
 - 语言 / 标准：官方 demo 与 sail 源码按 C++14；**新服务端代码用 C++17**，不要为了复用 demo 把新代码降回 C++14。

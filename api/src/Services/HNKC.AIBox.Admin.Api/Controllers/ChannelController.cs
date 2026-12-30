@@ -97,7 +97,7 @@ public class ChannelController(ISqlSugarClient sqlSugarClient) : ControllerBase
         if (await sqlSugarClient.Queryable<Tb_Channel>()
             .AnyAsync(r => r.Name == request.Name && !r.IsDelete))
         {
-            throw new ResultMessageException("通道名称已存在");
+            throw new ResultMessageException($"通道名称【{request.Name}】已存在，请更换后重试");
         }
         await sqlSugarClient.Insertable(add).ExecuteCommandAsync();
         return Ok();
@@ -127,7 +127,7 @@ public class ChannelController(ISqlSugarClient sqlSugarClient) : ControllerBase
                                r.Id != request.Id);
             if (exists)
             {
-                throw new ResultMessageException("通道名称已存在");
+                throw new ResultMessageException($"通道名称【{request.Name}】已存在，请更换后重试");
             }
         }
         data.ProtocolType = request.ProtocolType;

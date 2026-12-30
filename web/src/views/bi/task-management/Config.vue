@@ -1389,8 +1389,8 @@ async function saveAllDrawings() {
       areaRules: apiData as unknown as API.AddAreaRule[],
     })
     if (error || !result.isSuccess) {
-      window.$message.error('保存失败，请重试')
-      throw error
+      // 业务/网络错误已由 axios 拦截器弹出服务端真实提示，不用固定文案覆盖。
+      return
     }
     window.$message.success('保存成功')
     void triggerAiTaskReload(taskId.value, authStore.rawAccessToken)

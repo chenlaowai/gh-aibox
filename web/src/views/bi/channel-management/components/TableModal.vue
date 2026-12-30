@@ -77,26 +77,7 @@ async function onSave() {
   try {
     await validate()
     startLoading()
-    // The backend rejects a duplicate channel name with a raw 500. Resolve it
-    // before saving so the operator gets a usable unique name instead of
-    // "服务器错误，请重试".
-    if (!formModel.value.id) {
-      const [listErr, listRes]: any = await utils.tryit(
-        api.channel.getChannelGetChannelsPage,
-      )({ PageIndex: 1, PageSize: 500 })
-      if (!listErr && listRes?.isSuccess) {
-        const channels = listRes.data?.list || []
-        const names = new Set(channels.map((c: any) => c.name))
-        if (names.has(formModel.value.name)) {
-          const base = formModel.value.name
-          let n = 2
-          while (names.has(`${base}_${n}`))
-            n++
-          formModel.value.name = `${base}_${n}`
-          window.$message.warning(`通道名称已存在，已自动改为 ${formModel.value.name}`)
-        }
-      }
-    }
+    // 重名由后端统一校验并返回真实原因，前端不再静默改名（避免生成意外的 _2 名称）。
     const fn = formModel.value.id
       ? api.channel.putChannelUpdateChannel
       : api.channel.postChannelAddChannel
@@ -125,14 +106,18 @@ async function onSave() {
 /**
  * 编辑详情查询
  */
+let detailRequestId = 0
+
 async function loadDetail() {
+  const requestId = ++detailRequestId
   if (props.id) {
     startLoading()
     const [error, res]: any = await utils.tryit(api.channel.getChannelGetChannelDetailId)({
       id: props.id,
     })
     endLoading()
-    if (error || !res.isSuccess)
+    // 快速切换/关闭抽屉时，丢弃过期响应，避免把旧通道数据写进当前表单。
+    if (requestId !== detailRequestId || error || !res.isSuccess)
       return
     formModel.value = { ...res.data, appType: res.data.appType } as any
     if (/\.mp4(?:$|\?)/i.test(formModel.value.address || ''))
@@ -215,6 +200,7 @@ watch(
   () => props.visible,
   (newValue) => {
     if (!newValue) {
+      detailRequestId++
       formModel.value = {
         name: '',
         id: '',

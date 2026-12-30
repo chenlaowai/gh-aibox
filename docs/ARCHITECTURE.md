@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 139
+iteration: 140
 updated: 2026-12-30
 commit: -
 -->
@@ -284,3 +284,4 @@ env/sdk/
 - 2026-12-29（迭代 137，v1.4.86）：反光衣算法对齐 `test/aibox-model-web` v0.5.1：vest 固定整人框（`effective_attr_crop_ratio` 返回 1.0，忽略旧 crop_ratio；旧 helmet 仍顶部 70%+整人框回退）；Web 阈值配置/任务编辑反光衣卡片去掉 crop_ratio 参数；两盒部署 `aidetect:v1.4.86`。
 - 2026-12-30（迭代 138，v1.4.87）：API 配置加载顺序修复：`AddProgramExtensions` 在部署 JSON 后重新 `.AddEnvironmentVariables()`，避免 `AITask:BaseUrl` 被 appsettings 覆盖（68 曾误指向 25 AI）；启动日志打印生效 BaseUrl；前端任务启停失败透出服务端详情；两盒部署 API `aibox-api:taskstartfix_20261230`。
 - 2026-12-30（迭代 139，v1.4.88）：看门狗恢复网关后由解码线程在首个恢复帧调用 `restart_recorder()`（原子标记 `recorder_restart_pending_`），修复 watchdog 路径绕过 `start_recorder()` 导致的 `ring=off` 告警无视频；两盒部署 `aidetect:v1.4.88`。
+- 2026-12-30（迭代 140，v1.4.89）：`HttpGlobalExceptionFilter` 对 `ResultMessageException` 原样返回业务 message（取代固定“服务器错误,请重试.”）；通道重名提示含名称；前端移除新增重名静默 `_2` 改名，详情加载丢弃过期响应，全局错误提示仅 1 秒内相同文案去重，任务区域保存不再覆盖服务端原因；两盒部署 `aibox-api:bizmsg_20261230` + Web。

@@ -1,10 +1,27 @@
 <!-- pm:meta
-iteration: 139
+iteration: 140
 updated: 2026-12-30
 commit: -
 -->
 
 # 迭代台账
+
+### 迭代 140 — 2026-12-30 — 通道编辑重名只显示“服务器错误，请重试”：全局异常过滤器吞掉 ResultMessageException 业务提示（v1.4.89）
+
+- **现象**：68 通道管理页（`/bi/channel-management`）编辑 `集团压测08`（id `3ff1a6b7-5e4a-4fc0-b3c6-ceb6867593ae`，相机编号 `11000000021322002940`，`gcloud://11000000021322002940`），把通道名称/监控描述改为库里已存在的 `四公司-三亚项目-施工现场入口`（id `6cb170ed-d98b-4158-8816-a28c5d08368b`，code `9ac09942c9e44dcdbf1ffa518c9d2a97`），点保存弹出“服务器错误，请重试。”。API 日志 `fail: HNKC.AIBox.Web.HttpGlobalExceptionFilter[0] {"Message":"通道名称已存在",... ChannelController.UpdateChannelAsync ... ChannelController.cs:line 130}`；DB 非删除通道无重名（唯一性校验已排除自身），拒绝是预期。
+- **根因**：`HttpGlobalExceptionFilter` 对 `ResultMessageException` 固定返回 `Result.Fail("服务器错误,请重试.")`，把 `exception.Message` 丢掉，前端 axios 只弹这个 message。该过滤器影响所有抛 `ResultMessageException` 的业务校验（通道不存在/重名、任务编号重复、账号重复、参数配置 URL 校验、告警删除、文件上传限制等 15 个文件 60+ 处）。关联问题：`web/src/services/axios/handle.ts` 的 1 秒全局错误抑制（`isAuthErrorHandled`）会挡住任何不同文案的后续错误；通道页新增重名会静默改为 `${name}_2` 绕过后端 500；任务区域保存 catch 固定“保存失败，请重试”覆盖服务端原因。
+- **修复**：
+  - `api/src/BuildingBlocks/HNKC.AIBox.Web/Filters/HttpGlobalExceptionFilter.cs`：`ResultMessageException` 原样返回 `exception.Message` 作为 `Result.Fail(message)`（空才回退通用文案）；HTTP 仍 200 / code 500，既有客户端协议不变。
+  - `api/src/Services/HNKC.AIBox.Admin.Api/Controllers/ChannelController.cs`：新增/编辑重名提示带名称：`通道名称【{name}】已存在，请更换后重试`（仍保留唯一性校验并排除自身；相机编号 code 仍允许一机多通道重复）。
+  - `web/src/services/axios/handle.ts`：只对 1 秒内相同提示去重，不同错误不再被前一错误挡住。
+  - `web/src/views/bi/channel-management/components/TableModal.vue`：移除新增重名静默改 `_2` 的规避逻辑，直接展示后端原因；详情加载增加请求序号，关闭/快速切换后过期响应不写入当前表单。
+  - `web/src/views/bi/task-management/Config.vue`：任务区域保存失败不再用固定“保存失败，请重试”覆盖；API 错误由 axios 拦截器显示服务端 message，意外异常仍由 catch 兜底。
+- **构建/部署**：API 新镜像 `aibox-api:bizmsg_20261230`（25 `ccd17f92969c`、68 `e96169db209a`；回滚标签 `aibox-api:pre_bizmsg_20261230`：25 `19a885c66cf4`、68 `f1d7053590d1`），`deploy_aibox_api.sh` 重建容器；启动日志 `[startup] AITask:BaseUrl=http://10.10.206.25:9000/` / `http://10.10.206.68:9000/`。Web 本地 `npm run build` 通过并部署两盒（备份 `dist.bak_iter99_20261230_112312`(25) / `112330`(68)）。未改 AI（保持 `aidetect:v1.4.88`）、数据库、任务和通道数据。
+- **验证**：
+  - 两盒 API 直连（1001）：PUT 重名 → HTTP 200 `{"code":500,"message":"通道名称【四公司-三亚项目-施工现场入口】已存在，请更换后重试",...}`；POST 新增重名 → `通道名称【集团压测08】已存在，请更换后重试`；PUT/GET 不存在通道 → `通道不存在`；缺必填字段仍 HTTP 400 `通道名称 是必填项`；同值保存 → 200 code 200。测试后无新通道、原通道数据未变。
+  - 两盒 Playwright：编辑首行通道改名为已存在名称，toast 显示真实原因；新增重名保存 toast 显示原因且未生成 `集团压测08_2`；不改内容保存提示“编辑成功”并关闭抽屉；原通道不变。截图 `.work/ui_bizmsg_edit.png`。
+  - `vue-tsc --noEmit` 有 135 条既有错误（均在未改的 settings 等页面），本次修改的 5 个文件 0 错误；两盒 API 401、Web 200、AI 容器 Up。
+- **回滚/注意**：回滚 API 可用 `aibox-api:pre_bizmsg_20261230`，Web 用上述 dist 备份；业务校验异常继续使用 HTTP 200 + code 500（既有协议），真实原因在 `message`；日志仍以 error 记录异常全文。
 
 ### 迭代 139 — 2026-12-30 — 时钟看门狗恢复网关漏启 AlarmRingRecorder → 南航任务告警视频 no-video.mp4（v1.4.88）
 

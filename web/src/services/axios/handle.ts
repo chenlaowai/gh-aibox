@@ -13,7 +13,8 @@ type ErrorStatus = keyof typeof ERROR_STATUS
 
 const { message } = createDiscreteApi(['message'])
 
-let isAuthErrorHandled = false
+let lastErrorText = ''
+let lastErrorAt = 0
 
 /**
  * @description: 处理请求成功，但返回后端服务器报错
@@ -85,13 +86,12 @@ export function showError(error: Service.RequestError<InternalAxiosRequestConfig
   if (ERROR_NO_TIP_STATUS.includes(code) || error.config?.hideErrMsg)
     return
 
-  if (!isAuthErrorHandled) {
-    isAuthErrorHandled = true // 设置标志为 true，表示已处理
-
-    message.error(error.message || ERROR_STATUS.default)
-
-    setTimeout(() => {
-      isAuthErrorHandled = false
-    }, 1000)
-  }
+  const text = error.message || ERROR_STATUS.default
+  const now = Date.now()
+  // 只对 1 秒内完全相同的提示去重；不同错误不能被前一个错误“挡住”。
+  if (text === lastErrorText && now - lastErrorAt < 1000)
+    return
+  lastErrorText = text
+  lastErrorAt = now
+  message.error(text)
 }

@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 139
+iteration: 140
 updated: 2026-12-30
 commit: -
 -->
@@ -2439,3 +2439,14 @@ commit: -
 - 验证：68 目标任务恢复后 `alarm packet ring started`，10:03:53（vest）与 10:04:00（helmet_v3）新告警均 `alarm clip rc=0 ring=on`，数据库 `video_path` 指向真实 MP4 且 ffprobe 正常（1.90MB/13.36s、1.47MB/10.16s）；25 `reconcile started=21 failed=0`。历史 3 条 no-video 告警无法回填。
 - 代价/边界：看门狗每次成功恢复网关都会触发一次 recorder 重建（首个恢复帧之前完成）；该时刻之前的历史告警不会补视频。另发现 `IscResolver` 的 ISC previewURL 缓存 30 分钟（`isc.hpp`），网关被强杀后可能复用失效 openUrl 导致 DESCRIBE 500，需重启 AI 清缓存/等待 ISC 会话释放；该缓存问题作为 KI-100 登记，本次未改 `IscResolver`。
 - 关联：KI-098（启动 API 修复与 ISC 源）、KI-099（本问题已修复）、KI-100（ISC previewURL 缓存）；FR-47；`src/task.hpp`。
+
+### ADR-166 业务校验异常必须原样透出 message；通道重名不静默改名（v1.4.89，2026-12-30）
+
+- 背景：68 编辑 `集团压测08` 时把通道名称改为已存在的 `四公司-三亚项目-施工现场入口`，`ChannelController.UpdateChannelAsync` 的唯一性校验正确抛出 `ResultMessageException("通道名称已存在")`，但 `HttpGlobalExceptionFilter` 对所有 `ResultMessageException` 固定返回 `Result.Fail("服务器错误,请重试.")`，前端只显示通用错误。该过滤器影响所有业务校验异常（通道/任务/账号/参数配置/告警删除/文件上传等）。
+- 决定：
+  1. `HttpGlobalExceptionFilter` 对 `ResultMessageException` 使用 `exception.Message` 作为 `Result.Fail(message)` 的 message（为空才回退“服务器错误,请重试.”）；HTTP 状态与 `code=500` 的业务失败口径保持不变。
+  2. 通道新增/编辑的名称唯一校验保留（排除自身），重名消息带具体名称：`通道名称【{name}】已存在，请更换后重试`；相机编号 `code` 仍不要求唯一（一机多通道可共享）。
+  3. 前端不再静默规避重名：移除 `TableModal.vue` 新增时自动改成 `${name}_2` 的逻辑；通道详情加载增加请求序号丢弃过期响应；`handle.ts` 只对 1 秒内相同文案去重；`Config.vue` 任务区域保存不再用固定“保存失败，请重试”覆盖服务端原因。模型校验（HTTP 400 + message）保持原样。
+- 验证：两盒 API 直连（1001）重名 PUT/POST 返回 `通道名称【xxx】已存在，请更换后重试`，不存在通道返回 `通道不存在`，缺必填字段仍 400 `通道名称 是必填项`，同值保存 200；两盒 Playwright 编辑/新增重名 toast 显示真实原因、新增不产生 `_2` 通道、原值保存提示“编辑成功”；两盒部署 `aibox-api:bizmsg_20261230`（25 `ccd17f92969c` / 68 `e96169db209a`，回滚 `pre_bizmsg_20261230`）与 Web（备份 `dist.bak_iter99_20261230_112312`/`112330`）。
+- 代价/边界：业务失败仍是 HTTP 200 + `code=500`（沿用现有前端 Result 协议，客户端以 `isSuccess`/`code` 判断）；异常仍由过滤器以 error 级别记录；操作员看到重名提示后需自行改唯一名称或先处理旧通道，系统不会自动改名。任务区域保存遇到 API 业务错误时只弹全局拦截器提示。
+- 关联：PROGRESS 迭代 140；FR-48；KI-101；`HttpGlobalExceptionFilter.cs`、`ChannelController.cs`、`web/src/services/axios/handle.ts`、`web/src/views/bi/channel-management/components/TableModal.vue`、`web/src/views/bi/task-management/Config.vue`。

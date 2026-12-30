@@ -1,5 +1,5 @@
 <!-- pm:meta
-iteration: 139
+iteration: 140
 updated: 2026-12-30
 commit: -
 -->
@@ -963,3 +963,11 @@ commit: -
 
 - `src/isc.hpp` 按 camera/protocol/streamType 缓存 `previewURL` 30 分钟（1800000ms）；缓存命中时不重新请求 ISC。2026-12-30 09:58 受控杀掉目标网关后，09:58–10:01 该任务持续 DESCRIBE 500；即使重启 AI 清掉本地缓存，ISC 仍短时返回同一 openUrl，约 3 分钟后 ISC 会话释放并返回新地址 `openUrl/J5bTJde`，10:01:43 恢复出帧。
 - 影响：网关异常断开/失效后，若 ISC 端仍占用旧会话，可能长时间无法重连（最长受缓存 TTL 30 分钟影响），表现为任务黑屏/无信号，但不属于告警视频录制逻辑。可重启 AI 清本地缓存并等待 ISC 会话释放，或后续在网关连续 500 时主动失效缓存/限速重新解析；本次未改 `IscResolver`。
+
+### KI-101（已修复，2026-12-30，API/Web bizmsg_20261230）ResultMessageException 业务提示被全局过滤器替换为“服务器错误,请重试.”
+
+- 现象：68 通道管理页编辑 `集团压测08`，把通道名称/监控描述改为已存在的 `四公司-三亚项目-施工现场入口` 后点保存，页面弹出“服务器错误，请重试。”；API 日志实际异常为 `通道名称已存在`（`ChannelController.UpdateChannelAsync` 第 130 行）。
+- 根因：`HttpGlobalExceptionFilter` 对 `ResultMessageException` 固定 `Result.Fail("服务器错误,请重试.")`，丢弃 `exception.Message`；所有业务校验异常（通道/任务/用户/参数配置/文件上传等）都受影响。前端另有 1 秒全局错误抑制、新增重名静默改 `_2`、任务区域保存固定提示等掩盖逻辑。
+- 修复：过滤器原样返回 `ResultMessageException.Message`（空才回退）；通道重名消息带名称；移除新增重名的静默 `_2` 改名；`handle.ts` 只对 1 秒内相同文案去重；`Config.vue` 任务区域保存改用拦截器真实提示；详情加载增加请求序号防止过期响应覆盖。两盒部署 `aibox-api:bizmsg_20261230`（25 `ccd17f92969c`、68 `e96169db209a`，回滚 `pre_bizmsg_20261230`）与 Web（备份 `dist.bak_iter99_20261230_112312`/`112330`）。
+- 验证：两盒 API 与 Playwright 重名编辑/新增均显示“通道名称【xxx】已存在，请更换后重试”，不存在通道显示“通道不存在”，同值保存成功且不产生新通道；未改 AI（仍 `aidetect:v1.4.88`）。
+- 注意：业务失败仍是 HTTP 200 + `code=500`；通道名称唯一性校验是刻意保留，重名时需操作员改唯一名称或先处理旧通道，系统不自动改名。
