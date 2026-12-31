@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 140
-updated: 2026-12-30
+iteration: 141
+updated: 2026-12-31
 commit: -
 -->
 
@@ -38,6 +38,7 @@ commit: -
 - 重建 `aibox-api` 镜像（2026-12-29 起）：必须以上一版 `aibox-api:latest` 为基底覆盖 `dotnet publish` 产物，并保留旧镜像里的 `appsettings.json`/`appsettings.Production.json`/`web.config`/`Docs`（旧镜像的 `appsettings.json` 含 `Data Source=./Docs/data.db` 等部署定制配置；直接 `COPY . /app/` 会把仓库里的 appsettings 覆盖过去，导致 `SQLite Error 14: unable to open database file`，见 KI-094）。重建前 `docker tag aibox-api:latest aibox-api:pre_...` 留回滚；重建容器仍必须带 `--log-opt max-size=100m --log-opt max-file=3`（KI-061）。
 - aibox-api 配置加载顺序（2026-12-30 起）：`ProgramExtensions.AddProgramExtensions` 在 `WebApplication.CreateBuilder` 默认配置之后会加载 `appsettings.json` 及 Docker/Development JSON，必须在其后重新 `.AddEnvironmentVariables()`，确保部署脚本注入的 `AITask__BaseUrl=http://<盒子IP>:9000/` 等环境变量覆盖镜像内保留的旧 appsettings（旧文件可能写死 25）。启动日志会打印 `[startup] AITask:BaseUrl=...`；改动配置加载代码时不要移除最后的 `.AddEnvironmentVariables()`。
 - 业务校验提示（2026-12-30 起）：控制器/服务用 `throw new ResultMessageException("给操作员看的原因")`；`HttpGlobalExceptionFilter` 原样返回该 message（HTTP 200 + code 500），不得再替换成通用文案。通道名称必须唯一（排除自身，提示带名称）；相机编号 code 允许一机多通道重复。前端统一由 axios 拦截器显示服务端 `message`，页面不得用固定“失败，请重试”覆盖；业务失败不要静默改名/换名重试；全局提示只对 1 秒内相同文案去重。
+- Web 部署与 nginx（2026-12-31 起，迭代 141）：`tools/deploy_web.sh`（与 `.work/deploy_web.sh` 同内容）在替换 dist 前必须把当前 dist 及所有 `dist.bak_iter99_*` 的 `assets/` 用 `cp -an` 合并进 `dist.new/assets/`，保留历史 hashed 资源；否则已打开的旧页面/缓存旧 index 会请求旧 JS 得到 404，前端一直转圈。两盒 `/data/transtation/nginx/conf.d/default.conf` 的 `location /` 必须保持 `add_header Cache-Control "no-store, no-cache, must-revalidate";`（index 不缓存），`/assets/` 仍是 30 天 immutable；改配置后 `nginx -t` + `nginx -s reload`，旧配置备份 `default.conf.bak_staleasset_20261231`。两盒 `/etc/logrotate.d/aibox-nginx` 负责 `/data/transtation/nginx/log/*.log`（daily、rotate 7、compress、delaycompress、dateext、`su linaro linaro`、postrotate `docker exec nginx nginx -s reopen`），不要删除该配置。
 ## 技术栈与版本
 
 - 语言 / 标准：官方 demo 与 sail 源码按 C++14；**新服务端代码用 C++17**，不要为了复用 demo 把新代码降回 C++14。

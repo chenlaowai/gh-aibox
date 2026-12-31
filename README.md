@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 140
-updated: 2026-12-30
+iteration: 141
+updated: 2026-12-31
 commit: -
 -->
 
@@ -10,6 +10,7 @@ commit: -
 
 ## 当前状态
 
+- **2026-12-31 修复 25 前端页面一直转圈（一百零一，运维/Web 部署，v1.4.90）**：25 上 Web/API/AI 均能秒回，但 17:34 nginx error.log 记录客户端 `10.10.206.44` 请求旧入口 `assets/index-B3emaOcl.js` 返回 404（旧 dist 备份的入口，当前 dist 已换 `index-BWrNFPQA.js`）。根因：`deploy_web.sh` 整目录替换 dist 并删除旧 hashed 资源，浏览器旧 index/已打开页面仍引用旧 JS → 启动脚本未执行，loader 一直转圈；68 12-30 也有同类旧 chunk 404。已把两盒所有历史备份 assets 并回当前 dist（25 2001 文件/87M，68 657 文件/41M），旧入口 JS 恢复 200；更新 `tools/deploy_web.sh`（并同步 `.work`）以后每次部署保留旧 assets；nginx index 改 `no-store, no-cache, must-revalidate`；两盒新增 `/etc/logrotate.d/aibox-nginx` 并轮转 8.5G/3.0G access.log。验证：25 五个主页面 Playwright 渲染正常、spinner=0、pageerror=0，旧 index/旧 chunk 模拟加载全部 200；Web/API 正常。未改 API/AI/DB（AI 仍 v1.4.88、API 仍 `bizmsg_20261230`）。另 25 load 约 13 来自参考演示平台 `aibox-model-web` 的 python+2 个 ffmpeg（非本次转圈原因，未停止）。详见 PROGRESS 迭代 141 / ADR-167 / KI-102 / KI-103 / FR-49。
 - **2026-12-30 修复通道编辑报错只显示“服务器错误，请重试”（一百，API/Web，v1.4.89）**：68 编辑通道 `集团压测08` 时把名称改为已存在的 `四公司-三亚项目-施工现场入口`，后端 `通道名称已存在` 校验正确，但 `HttpGlobalExceptionFilter` 把 `ResultMessageException.Message` 替换成固定“服务器错误,请重试.”，前端只弹出通用错误。已修复过滤器原样透出业务原因（空才回退），通道新增/编辑重名提示带通道名称；前端移除新增重名静默改 `_2`、详情过期响应保护、任务区域保存不再固定文案覆盖、全局错误提示仅 1 秒内相同文案去重。部署两盒 `aibox-api:bizmsg_20261230`（25 `ccd17f92969c` / 68 `e96169db209a`，回滚 `pre_bizmsg_20261230`）与 Web（备份 `dist.bak_iter99_20261230_112312`/`112330`），未改 AI（仍 v1.4.88）。验证：两盒 API 与 Playwright 均显示“通道名称【xxx】已存在，请更换后重试”，新增重名不再生成 `_2`，同值保存成功，原数据未变。详见 PROGRESS 迭代 140 / ADR-166 / KI-101 / FR-48。
 - **2026-12-30 修复任务告警无视频（南航任务，九十九，v1.4.88）**：68 上 `南航1期2地块-出入口(西)1-球机`（task `5eeb4ffa-...`）有信号和告警但告警预览无视频，`tb_alarm.video_path=no-video.mp4`。根因：该任务 09:02 启动后 ISC 长时间 500，09:18:26 网关由帧看门狗线程拉起，而正常 `start_recorder()` 只在 `run_single` 正常网关分支执行，`recorder_` 未创建；09:29:38 告警日志 `alarm clip rc=5 ring=off multi=0 nodump=1`，走 `dump_in_worker` 二次打开一次性 ISC openUrl 返回 DESCRIBE 500，写成 no-video。修复：`src/task.hpp` 看门狗成功拉起网关后置原子标记 `recorder_restart_pending_`，解码线程收到首个恢复帧时、处理告警前 `restart_recorder()`（兼容网关端口变化）。已部署 `aidetect:v1.4.88` 两盒（25 `d76903ad782a`、68 `1c33aee64080`，旧 `aidetect_prev` v1.4.86 保留回滚）。验证：更新后 10:03:53/10:04:00 新告警 `alarm clip rc=0 ring=on`，数据库 `video_path` 为真实 MP4：`vest/video/20261230_100353.mp4`（1.90MB，H.264 1280×960 13.36s）、`helmet_v3/video/20261230_100400.mp4`（1.47MB，10.16s），ffprobe 正常；25 `reconcile started=21 failed=0`。旧 09:29:38/09:39:48 三条 no-video 告警为历史事件无法回填；另见 KI-100（ISC previewURL 30 分钟缓存导致网关失效后可能等待会话释放）。详见 PROGRESS 迭代 139 / ADR-165 / KI-099。
 - **2026-12-30 修复 68 启动任务报“更新任务状态失败”（九十八，v1.4.87）**：根因是 `ProgramExtensions` 在 `WebApplication.CreateBuilder` 加载环境变量后又 `AddJsonFile`（部署保留的 `/app/appsettings.json`/`appsettings.Production.json` 写死 `AITask:BaseUrl=http://10.10.206.25:9000/`），覆盖了部署脚本为 68 注入的 `AITask__BaseUrl=http://10.10.206.68:9000/`。68 启停任务因此被发到 25 AI，25 AI 再按自己的 `AIDETECT_CONFIG_BASE=http://10.10.206.25` 拉 25 数据库，新任务只在 68 → 25 API 返回“任务不存在”500 → AI 返回“拉取任务配置失败: backend code 500”；前端 catch 又只显示通用“更新任务状态失败”。修复：`ProgramExtensions` 在 JSON 后重新 `.AddEnvironmentVariables()` 并打印 `[startup] AITask:BaseUrl=...`；前端启停失败优先显示 `error.data.message` 真实原因。已重建部署两盒 API（`aibox-api:taskstartfix_20261230`：25 `19a885c66cf4`、68 `f1d7053590d1`；回滚 `aibox-api:pre_taskstartfix_20261230`）和前端（备份 `dist.bak_iter99_20261230_085642/085643`）。验证：两盒启动日志分别 `AITask:BaseUrl=http://10.10.206.25:9000/` / `http://10.10.206.68:9000/`；68 实测启动 `5eeb4ffa-...` 返回 200 且调用 `http://10.10.206.68:9000/task/start`、AI `task started`、status=1，随后停止成功恢复 status=2。注意：任务启动已正常，但 ISC 源 `10.10.69.250:554/openUrl/rwaU3yo` 仍返回 DESCRIBE 500（rtmp/rtsp 均失败），上游取流问题见 KI-098。详见 PROGRESS 迭代 138 / ADR-164。
@@ -300,6 +301,7 @@ commit: -
   解码实测仅 10~17fps，无法 25fps 实时。详见 PROGRESS 迭代 110。
 ## 下一步
 
+- **25 前端转圈/部署缓存与日志（2026-12-31 更新）**：已修复旧 hashed 资源 404（两盒 dist 已保留历史 assets，旧入口 JS 恢复 200；nginx index `no-store`）。若某台浏览器仍显示旧版转圈，按 `Ctrl+F5` 强制刷新即可加载新 index；以后部署必须使用保留旧 assets 的 `tools/deploy_web.sh`。两盒 nginx 访问日志已配置 `/etc/logrotate.d/aibox-nginx`（daily/rotate 7/compress）。25 当前 load 约 13（8 核）主要来自参考演示平台 `/data/CT/project/ai/test/aibox-model-web` 的 python+2 个 ffmpeg（>4 核）和 aidetect；如不再需要演示平台建议停掉以减轻负载。
 - **通道/业务校验错误提示（2026-12-30 更新）**：API 已统一透出 `ResultMessageException` 的真实 message（v1.4.89，`aibox-api:bizmsg_20261230`）；通道名称仍要求唯一（相机编号可一机多通道重复），重名保存会提示“通道名称【xxx】已存在，请更换后重试”。若要改成已存在名称，请先调整/删除旧通道或换唯一名称；若仍见“服务器错误，请重试.”，先确认两盒 API 镜像为 `bizmsg_20261230` 且浏览器已加载新 Web，再看 `docker logs aibox-api | grep HttpGlobalExceptionFilter`。
 - **南航任务现场告警视频/ISC 源（2026-12-30 更新）**：告警无视频已修复（v1.4.88），新告警已验证 MP4 正常；旧 09:29:38（2 条）/09:39:48 的 no-video 告警无法回填。ISC previewURL 有 30 分钟缓存，网关失效后可能长时间复用失效地址（DESCRIBE 500），必要时重启 AI 清缓存或等待 ISC 会话释放；见 KI-100。
 - **告警上报正式启用（2026-12-29 起）**：真值测试完成后两盒 `tb_task.report_address` 与参数 `ServiceUpload` 均已清空；任务配置“上报地址”已改为选填，留空时只记录告警、不上报，正式启用时在任务配置填真实上报地址、参数配置填“文件服务器 HTTP 地址”。当前仅 mapped 的类型码可用（NoHelmet/NoVest/Smoking/Calling/Playing/PeopleGather/BoatNoLifeJacket/NoSuit）；非 ISC/gcloud 通道的 `mediaName` 回退 `tb_channel.code`，若接收端设备表不匹配会失败并按 `AlarmReportRetryIntervalSeconds` 重试；旧 pending 告警若 `report_address` 为空不会上报。
@@ -883,6 +885,7 @@ commit: -
 
 ## 下一步
 
+- **25 前端转圈/部署缓存与日志（2026-12-31 更新）**：已修复旧 hashed 资源 404（两盒 dist 已保留历史 assets，旧入口 JS 恢复 200；nginx index `no-store`）。若某台浏览器仍显示旧版转圈，按 `Ctrl+F5` 强制刷新即可加载新 index；以后部署必须使用保留旧 assets 的 `tools/deploy_web.sh`。两盒 nginx 访问日志已配置 `/etc/logrotate.d/aibox-nginx`（daily/rotate 7/compress）。25 当前 load 约 13（8 核）主要来自参考演示平台 `/data/CT/project/ai/test/aibox-model-web` 的 python+2 个 ffmpeg（>4 核）和 aidetect；如不再需要演示平台建议停掉以减轻负载。
 - **通道/业务校验错误提示（2026-12-30 更新）**：API 已统一透出 `ResultMessageException` 的真实 message（v1.4.89，`aibox-api:bizmsg_20261230`）；通道名称仍要求唯一（相机编号可一机多通道重复），重名保存会提示“通道名称【xxx】已存在，请更换后重试”。若要改成已存在名称，请先调整/删除旧通道或换唯一名称；若仍见“服务器错误，请重试.”，先确认两盒 API 镜像为 `bizmsg_20261230` 且浏览器已加载新 Web，再看 `docker logs aibox-api | grep HttpGlobalExceptionFilter`。
 - **南航任务现场告警视频/ISC 源（2026-12-30 更新）**：告警无视频已修复（v1.4.88），新告警已验证 MP4 正常；旧 09:29:38（2 条）/09:39:48 的 no-video 告警无法回填。ISC previewURL 有 30 分钟缓存，网关失效后可能长时间复用失效地址（DESCRIBE 500），必要时重启 AI 清缓存或等待 ISC 会话释放；见 KI-100。
 - **告警上报正式启用（2026-12-29 起）**：真值测试完成后两盒 `tb_task.report_address` 与参数 `ServiceUpload` 均已清空；任务配置“上报地址”已改为选填，留空时只记录告警、不上报，正式启用时在任务配置填真实上报地址、参数配置填“文件服务器 HTTP 地址”。当前仅 mapped 的类型码可用（NoHelmet/NoVest/Smoking/Calling/Playing/PeopleGather/BoatNoLifeJacket/NoSuit）；非 ISC/gcloud 通道的 `mediaName` 回退 `tb_channel.code`，若接收端设备表不匹配会失败并按 `AlarmReportRetryIntervalSeconds` 重试；旧 pending 告警若 `report_address` 为空不会上报。

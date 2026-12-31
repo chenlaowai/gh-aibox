@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 140
-updated: 2026-12-30
+iteration: 141
+updated: 2026-12-31
 commit: -
 -->
 
@@ -2450,3 +2450,14 @@ commit: -
 - 验证：两盒 API 直连（1001）重名 PUT/POST 返回 `通道名称【xxx】已存在，请更换后重试`，不存在通道返回 `通道不存在`，缺必填字段仍 400 `通道名称 是必填项`，同值保存 200；两盒 Playwright 编辑/新增重名 toast 显示真实原因、新增不产生 `_2` 通道、原值保存提示“编辑成功”；两盒部署 `aibox-api:bizmsg_20261230`（25 `ccd17f92969c` / 68 `e96169db209a`，回滚 `pre_bizmsg_20261230`）与 Web（备份 `dist.bak_iter99_20261230_112312`/`112330`）。
 - 代价/边界：业务失败仍是 HTTP 200 + `code=500`（沿用现有前端 Result 协议，客户端以 `isSuccess`/`code` 判断）；异常仍由过滤器以 error 级别记录；操作员看到重名提示后需自行改唯一名称或先处理旧通道，系统不会自动改名。任务区域保存遇到 API 业务错误时只弹全局拦截器提示。
 - 关联：PROGRESS 迭代 140；FR-48；KI-101；`HttpGlobalExceptionFilter.cs`、`ChannelController.cs`、`web/src/services/axios/handle.ts`、`web/src/views/bi/channel-management/components/TableModal.vue`、`web/src/views/bi/task-management/Config.vue`。
+
+### ADR-167 Web 部署必须保留历史 hashed 资源；index 不缓存；nginx 日志轮转（v1.4.90，2026-12-31）
+
+- 背景：2026-12-31 17:34 25 上客户端 `10.10.206.44` 在登录页请求旧入口 `/assets/index-B3emaOcl.js` 返回 404；该文件是上一版 dist 的入口，当前 dist 已为 `index-BWrNFPQA.js`。旧部署脚本整目录替换 dist 并删除旧 hashed 文件，而 `/assets/` 又设置了 30 天 immutable 缓存；浏览器旧 index/已打开页面继续引用旧 chunk → 启动脚本加载失败，loader 无限转圈。68 也曾出现同类旧 chunk 404。另外两盒 nginx access.log 未轮转（25 曾 8.5G，68 3.0G）。
+- 决定：
+  1. Web 部署保留历史 hashed 资源：`deploy_web.sh`（仓库 `tools/deploy_web.sh` 与 `.work` 副本）在 swap 前用 `cp -an` 把当前 dist 与所有 `dist.bak_iter99_*` 的 `assets/` 合并进 `dist.new/assets/`；同名 hashed 文件保留新构建内容，旧文件继续可访问。
+  2. nginx `location /` 的 index.html 响应 `Cache-Control` 设为 `no-store, no-cache, must-revalidate`（原 `no-cache`）；`/assets/` 仍 `public, max-age=2592000, immutable`。修改后必须 `nginx -t` + `nginx -s reload`；两盒配置备份 `default.conf.bak_staleasset_20261231`。
+  3. 两盒 `/etc/logrotate.d/aibox-nginx`：`/data/transtation/nginx/log/*.log` daily、rotate 7、maxsize 200M、compress、delaycompress、dateext、`su linaro linaro`、postrotate `docker exec nginx nginx -s reopen`。
+- 验证：两盒旧入口 JS 与旧 chunk 均恢复 200；25 全新浏览器上下文 `/login`、`/bi/home`、`/bi/channel-management`、`/bi/task-management`、`/bi/alarm-preview` 渲染正常且 spinner=0/pageerror=0；旧 index 模拟加载入口 JS/旧 chunk 全部 200；轮转后 Web 200、API 401，新日志正常写入。
+- 代价/边界：历史 hashed 资源会累积（25 87M/2001 文件，68 41M/657 文件），需定期人工清理确认不再被引用的旧备份；旧页面/旧 index 被允许继续加载旧 chunk 是刻意的兼容策略，不要为了省空间删除它们。前端源码与 API/AI 镜像未改（AI v1.4.88，API `bizmsg_20261230`）。
+- 关联：PROGRESS 迭代 141；FR-49；KI-102/KI-103；`tools/deploy_web.sh`、`.work/deploy_web.sh`、`/data/transtation/nginx/conf.d/default.conf`、`/etc/logrotate.d/aibox-nginx`。

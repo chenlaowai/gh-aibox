@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 140
-updated: 2026-12-30
+iteration: 141
+updated: 2026-12-31
 commit: -
 -->
 
@@ -971,3 +971,18 @@ commit: -
 - 修复：过滤器原样返回 `ResultMessageException.Message`（空才回退）；通道重名消息带名称；移除新增重名的静默 `_2` 改名；`handle.ts` 只对 1 秒内相同文案去重；`Config.vue` 任务区域保存改用拦截器真实提示；详情加载增加请求序号防止过期响应覆盖。两盒部署 `aibox-api:bizmsg_20261230`（25 `ccd17f92969c`、68 `e96169db209a`，回滚 `pre_bizmsg_20261230`）与 Web（备份 `dist.bak_iter99_20261230_112312`/`112330`）。
 - 验证：两盒 API 与 Playwright 重名编辑/新增均显示“通道名称【xxx】已存在，请更换后重试”，不存在通道显示“通道不存在”，同值保存成功且不产生新通道；未改 AI（仍 `aidetect:v1.4.88`）。
 - 注意：业务失败仍是 HTTP 200 + `code=500`；通道名称唯一性校验是刻意保留，重名时需操作员改唯一名称或先处理旧通道，系统不自动改名。
+
+### KI-102（已修复，2026-12-31，v1.4.90）Web 部署后旧 hashed chunk/入口 JS 404 → 前端一直转圈
+
+- 现象：25 前端页面一直转圈；当时 Web/API/AI 均能秒回，但 nginx error.log 2026-12-31 17:34:41 记录客户端 `10.10.206.44` 请求 `GET /assets/index-B3emaOcl.js` → 404（referrer `http://10.10.206.25/login`，Edge/158）。旧备份 `dist.bak_iter99_20261230_112312/index.html` 的入口即该文件；当前 dist 为 `index-BWrNFPQA.js`。68 在 12-30 05:50 也出现旧 `Index-B7ELeXO_.js` 404。
+- 根因：Web 部署脚本整目录替换 dist 并删除旧 hashed 资源，而浏览器旧 index/已打开页面仍引用旧 JS；`/assets/` 30 天 immutable 放大了问题，启动脚本加载失败后 index 的 loader 永远转圈。
+- 修复：两盒执行 fix_stale_web_20261231：从所有旧备份把 assets 并回当前 dist（25 2001 文件/87M，68 657 文件/41M），旧入口 JS/旧 chunk 恢复 200；nginx index 改 `no-store, no-cache, must-revalidate`；更新 `tools/deploy_web.sh`/`.work/deploy_web.sh` 以保留旧 assets。
+- 验证：旧入口 JS 200；25 全新会话 5 个主页面渲染正常（spinner=0、pageerror=0、无业务 404）；旧 index HTML 模拟加载旧入口/旧 chunk 全部 200、登录页正常渲染。
+- 注意：历史 assets 会累积，需保留；旧页面继续加载旧 chunk 是刻意兼容。页面仍显示旧版时按 `Ctrl+F5` 强制刷新即可。
+
+### KI-103（已修复，2026-12-31，v1.4.90）nginx access.log 无轮转（25 8.5G、68 3.0G）
+
+- 现象：两盒 `/data/transtation/nginx/log/access.log` 长期增长（25 8.5G，68 3.0G），error.log 25 9.2M / 68 652K；根分区/数据分区当时仍有 50G 可用，不是本次转圈直接原因，但长期会占满 `/data`。
+- 根因：nginx 容器 bind-mount 的日志目录未被 logrotate 覆盖（现有 `/etc/logrotate.d/nginx` 只管容器内 `/var/log/nginx/*.log`）；且日志目录权限要求 logrotate 配 `su`。
+- 修复：两盒新增 `/etc/logrotate.d/aibox-nginx`（daily、rotate 7、maxsize 200M、compress、delaycompress、dateext、`su linaro linaro`、postrotate `docker exec nginx nginx -s reopen`），并手动 force 轮转：25 `access.log-20261231` 8.5G，68 `access.log-20261231` 3.0G，新日志正常写入。
+- 验证：logrotate -d/-f rc=0；轮转后 Web 200、API 401；新 access.log 持续记录 aidetect/API 请求。

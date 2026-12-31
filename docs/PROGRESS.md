@@ -1,10 +1,26 @@
 <!-- pm:meta
-iteration: 140
-updated: 2026-12-30
+iteration: 141
+updated: 2026-12-31
 commit: -
 -->
 
 # 迭代台账
+
+### 迭代 141 — 2026-12-31 — 25 前端页面一直转圈：Web 部署删掉旧 hashed 资源，旧 index 请求旧入口 JS 404（v1.4.90）
+
+- **现象**：用户反馈 206.25 Web 前端页面一直转圈（“又卡死了吗”）。当时 25 上 Web `/` 200（0.008s）、API `UserInfo` 401（0.003s）、AI `/health` 401（0.0015s），三容器均 Up，不是 API HTTP 管道卡死；系统 load 13.36（8 核）。
+- **根因（直接）**：25 nginx error.log 在 2026-12-31 17:34:41（UTC 09:34:41）记录 `10.10.206.44` 的请求 `GET /assets/index-B3emaOcl.js` → 404，referrer `http://10.10.206.25/login`、UA Edge/158（Windows）。旧备份 `dist.bak_iter99_20261230_112312/index.html` 的入口正是 `/assets/index-B3emaOcl.js`；当前 dist 入口为 `index-BWrNFPQA.js`。`deploy_web.sh` 之前用“整目录替换 + 删除旧 dist”，且 `/assets/` 设置为 `max-age=30d immutable`，浏览器保留旧 index/旧已打开页面继续请求旧 hashed chunk/入口 → 文件已被删除 404 → 前端启动脚本未执行，index 内 `.loader-wrapper` 一直转圈。12-16 同一客户端也出现过旧 chunk 404；68 在 12-30 05:50 也记录旧 `Index-B7ELeXO_.js` 404，属通用部署缺陷。
+- **修复/加固（两盒）**：
+  - 保留历史 hashed 资源：把各 `dist.bak_iter99_*/assets/*` 并回当前 `dist/assets`（25 增至 2001 文件/87M，68 657 文件/41M）；旧 `index-B3emaOcl.js`、`Index-B7ELeXO_.js` 由 404 变 200。更新部署脚本（新增仓库内 `tools/deploy_web.sh`，同步更新 `.work/deploy_web.sh`）以后每次 swap 前都把旧 dist/备份的 assets `cp -an` 合并进新 dist。
+  - nginx index 缓存改 `Cache-Control: no-store, no-cache, must-revalidate`（原 `no-cache`）；两盒 `/data/transtation/nginx/conf.d/default.conf` 已备份为 `default.conf.bak_staleasset_20261231`，`nginx -t` + `nginx -s reload` 通过。
+  - nginx 日志轮转：两盒新增 `/etc/logrotate.d/aibox-nginx`（daily, rotate 7, maxsize 200M, compress, delaycompress, dateext, `su linaro linaro`, postrotate `docker exec nginx nginx -s reopen`）；25 access.log 8.5G / 68 3.0G 已手动轮转为 `access.log-20261231`，新日志小文件正常写入。
+- **验证**：
+  - 25/68 `curl -sI /` 返回 `Cache-Control: no-store, no-cache, must-revalidate`；旧入口 JS 均 200；新日志无 404。
+  - 25 Playwright 全新上下文：`/login`、`/bi/home`、`/bi/channel-management`、`/bi/task-management`、`/bi/alarm-preview` 均正常渲染，`spinners=0`、`pageerror=0`、无业务 404（`home_bg.mp4` 为浏览器预加载 abort，不影响页面）。用旧 index HTML 模拟缓存页面（测试参数 `--disable-web-security`，避免 Playwright 伪造文档触发 Chrome 私有网络策略）：旧入口 `index-B3emaOcl.js`、`Index-B7ELeXO_.js` 等旧 chunk 全部 200，登录页正常渲染。
+  - 轮转后 25 Web 200/2ms、API 401/3.6ms，68 Web 200；logrotate 配置 debug 通过、force 返回 rc=0。
+  - 本轮未改 API/AI/DB；AI 仍 `aidetect:v1.4.88`、API 仍 `aibox-api:bizmsg_20261230`。
+- **旁路发现（非本次转圈直接原因，未处置）**：25 load ~13/8 核，主要是参考演示平台 `/data/CT/project/ai/test/aibox-model-web`（python3 app.py + 两个 ffmpeg 持续转码，合计占 >4 核）+ aidetect ~2.4 核；若不需要演示平台建议停掉，否则预览/检测可能变慢。aidetect 容器 restart=2（最近一次 12-31 12:48:26 clean exit=0、非 OOM），当前 21 任务 running，日志有若干上游 504/DESCRIBE 500 的网关重连。
+- **回滚/注意**：nginx 配置备份 `default.conf.bak_staleasset_20261231`；`/tmp/deploy_web.sh` 已更新。历史 assets 会累积（25 87M），不要清理旧备份 assets，否则旧页面可能再次 404；如要回收空间只删除确认不再被引用的旧备份目录并保留最近版本。
 
 ### 迭代 140 — 2026-12-30 — 通道编辑重名只显示“服务器错误，请重试”：全局异常过滤器吞掉 ResultMessageException 业务提示（v1.4.89）
 

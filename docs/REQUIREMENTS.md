@@ -1,6 +1,6 @@
 <!-- pm:meta
-iteration: 140
-updated: 2026-12-30
+iteration: 141
+updated: 2026-12-31
 commit: -
 -->
 
@@ -84,6 +84,7 @@ commit: -
 | FR-47 | 任务启动初期或运行中 ISC 网关由帧看门狗恢复后，后续告警仍必须带可用告警视频 | AC-47: 目标任务恢复后日志出现 `alarm packet ring started`；修复后新告警 `alarm clip rc=0 ring=on`，`tb_alarm.video_path` 指向真实 `.mp4` 且文件存在、ffprobe 可读（H.264 1280×960）；25/68 AI 健康、任务持续出帧 | 已完成（2026-12-30，v1.4.88；68 新告警 vest 13.36s/helmet_v3 10.16s，旧历史 no-video 不回溯） |
 
 | FR-48 | 业务校验失败必须向操作员展示具体原因（如通道名称已存在、通道不存在、任务编号/账号重复），不得用“服务器错误，请重试”；通道新增重名不得静默改名 | AC-48: 两盒重名编辑/新增返回 HTTP 200 `code=500` 且 `message=通道名称【xxx】已存在，请更换后重试`；`通道不存在` 等业务原因可见；前端 toast 显示真实原因，新增重名不生成 `_2` 通道；同值保存成功 | 已完成（2026-12-30，v1.4.89 API/Web；两盒已部署，API + Playwright 验证） |
+| FR-49 | Web 部署后旧页面/缓存 index 引用的历史 hashed 资源必须仍然可用，前端不得因旧 chunk 404 卡在加载动画；nginx 访问日志自动轮转 | AC-49: 两盒当前 dist 含历史备份 assets 并集（25 2001 文件、68 657 文件）；旧 `index-B3emaOcl.js`/`Index-B7ELeXO_.js` 返回 200；index 响应 `Cache-Control: no-store, no-cache, must-revalidate`；`tools/deploy_web.sh` 保留旧 assets；`/etc/logrotate.d/aibox-nginx` 生效并已轮转 8.5G/3.0G 日志 | 已完成（2026-12-31，v1.4.90，两盒已应用并验证） |
 ## 非目标（本轮仍未做）
 
 - 本轮不证明 36 路 1080p/10fps；压测条件是 640×360、1fps 检测、2fps 预览。
@@ -107,6 +108,7 @@ commit: -
 
 ## 变更记录
 
+- 2026-12-31（迭代 141）：新增 FR-49（Web 部署保留历史 hashed 资源、index 不缓存、nginx 日志轮转）。
 - 2026-12-30（迭代 140）：新增 FR-48（业务校验真实原因透出、通道重名不静默改名）。
 - 2026-12-14（迭代 116）：新增 FR-38（告警视频必须可播、单次收尾/不重复上报）、FR-39（合流空组占位 + 任务通道只列已启动）、FR-40（集团安全云平台视频 code 接入）。
 - 2026-11-12（迭代 38）：新增 FR-36/37（逐帧光流框、ROI 残框 1s），已完成并复验。
